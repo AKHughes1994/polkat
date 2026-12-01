@@ -76,11 +76,14 @@ def main():
     target_ms = project_info['target_ms']
 
 
-    # The imaging UV cut and taper are used for the blind/datamask images and self-calibration
+    # The baseline cut (metres) and taper are used for the blind/datamask images and
+    # self-calibration; QuartiCal's select_uv_range takes metres
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl = cfg.WSC_MINUVL
     maxuvl = cfg.WSC_MAXUVL
-    print(gen.col('UV Range')+f'UV range used for masking/self-calibration: [{minuvl}, {maxuvl}]')
+    minuvm = cfg.WSC_MINUV_M
+    maxuvm = cfg.WSC_MAXUV_M
+    print(gen.col('UV Range')+'Baselines used for masking/self-calibration: '+gen.uv_range_label(minuvm, maxuvm))
 
     # ------------------------------------------------------------------------------
     #
@@ -185,6 +188,8 @@ def main():
                         tukeytaper=tukeytaper,
                         minuvl = minuvl,
                         maxuvl = maxuvl,
+                        minuvm = minuvm,
+                        maxuvm = maxuvm,
                         absmem = absmem)
                 for call in imcall: 
                     syscall += prefix + call + '\n\n'
@@ -243,6 +248,8 @@ def main():
                     tukeytaper=tukeytaper,
                     minuvl = minuvl,
                     maxuvl = maxuvl,
+                    minuvm = minuvm,
+                    maxuvm = maxuvm,
                     nomodel = True,
                     sourcelist = False,
                     absmem = absmem)
@@ -325,10 +332,7 @@ def main():
             if not cfg.CAL_1GC_APPLYPARANG:
                 # This is the only/final solve: derotate CORRECTED_DATA back to the sky frame.
                 extra_args += ' output.apply_p_jones_inv=true'
-            if maxuvl != '' or minuvl != '':
-                minuv_val = minuvl if minuvl != '' else '0'
-                maxuv_val = maxuvl if maxuvl != '' else '0'
-                extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+            extra_args += gen.quartical_uv_range(minuvm, maxuvm)
             syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE1,
                     myms = myms,
                     extra_args = extra_args)
@@ -341,8 +345,7 @@ def main():
             if not cfg.CAL_1GC_APPLYPARANG:
                 # Build the fallback QC command (identical but without apply_p_jones_inv)
                 fallback_extra_args = f'output.gain_directory={gain_outdir_2GC} output.log_directory={log_outdir_2GC}'
-                if maxuvl != '' or minuvl != '':
-                    fallback_extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                fallback_extra_args += gen.quartical_uv_range(minuvm, maxuvm)
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
                     gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE1, myms=myms, extra_args=fallback_extra_args)
 
@@ -451,6 +454,8 @@ def main():
                     tukeytaper=False,
                     minuvl = '',
                     maxuvl = '',
+                    minuvm = '',
+                    maxuvm = '',
                     pol='I',
                     sourcelist = False,
                     absmem = absmem)

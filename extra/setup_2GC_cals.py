@@ -101,9 +101,11 @@ def main():
                 print(gen.col('Reference Antenna')+f'WARNING: ref_ant value "{raw_ref_ant}" could not be parsed as a comma-separated list of ints — defaulting to antenna index 0')
                 ref_ant_arg = 0
 
-    # UV taper settings
+    # UV taper settings; the baseline cut (metres, WSC_MINUV_M / WSC_MAXUV_M) reaches
+    # wsclean through its defaults and the QuartiCal solves through quartical_uv_range
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl     = cfg.WSC_MINUVL
+    print(gen.col('UV Range')+'Baselines used for imaging/self-calibration: '+gen.uv_range_label())
 
     # ------------------------------------------------------------------------------
     # Validate config
@@ -371,8 +373,7 @@ def main():
             extra_args += f' {term}.freq_interval={new_fi}'
         if not cfg.CAL_1GC_APPLYPARANG:
             extra_args += ' output.apply_p_jones_inv=true'
-        if minuvl != '':
-            extra_args += f' input_ms.select_uv_range=[{minuvl},0]'
+        extra_args += gen.quartical_uv_range()
         syscall += gen.generate_syscall_quartical(
             yaml       = cfg.CAL_2GC_FILE,
             myms       = calms,
@@ -389,8 +390,7 @@ def main():
                 fallback_extra += f' solver.reference_antenna={ref_ant_arg}'
             for term, _, new_fi in freq_int_overrides:
                 fallback_extra += f' {term}.freq_interval={new_fi}'
-            if minuvl != '':
-                fallback_extra += f' input_ms.select_uv_range=[{minuvl},0]'
+            fallback_extra += gen.quartical_uv_range()
             fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
                 gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_FILE, myms=calms, extra_args=fallback_extra)
 

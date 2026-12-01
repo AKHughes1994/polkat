@@ -473,7 +473,7 @@ elif BAND == 'S0':
     CAL_1GC_0408_MODEL = ([9.193,0.0,0.0,0.0],[-1.144],'2187MHz') # Defunct, Model now hardcoded into 1GC_0
     CAL_1GC_BAD_FREQS = ['*:1700~1800MHz',    # Lower band edge 
                         '*:2500~2650MHz']     # Upper band edge
-    CAL_1GC_BL_FLAG_UVRANGE = '<600m'
+    CAL_1GC_BL_FLAG_UVRANGE = '<300m'
     CAL_1GC_BL_FREQS = []
 
 elif BAND == 'S1':
@@ -483,7 +483,7 @@ elif BAND == 'S1':
     CAL_1GC_0408_MODEL = ([8.244,0.0,0.0,0.0],[-1.138],'2406MHz')    # Defunct, Model now hardcoded into 1GC_0
     CAL_1GC_BAD_FREQS = ['*:1967~2056MHz',    # Lower band edge 
                         '*:2756~2845MHz']     # Upper band edge
-    CAL_1GC_BL_FLAG_UVRANGE = '<600m'
+    CAL_1GC_BL_FLAG_UVRANGE = '<300m'
     CAL_1GC_BL_FREQS = []
 
 elif BAND == 'S2':
@@ -493,7 +493,7 @@ elif BAND == 'S2':
     CAL_1GC_0408_MODEL = ([7.468,0.0,0.0,0.0],[-1.133],'2625MHz')    # Defunct, Model now hardcoded into 1GC_0
     CAL_1GC_BAD_FREQS = ['*:2187~2275MHz',    # Lower band edge 
                         '*:2975~3063MHz']     # Upper band edge
-    CAL_1GC_BL_FLAG_UVRANGE = '<600m'
+    CAL_1GC_BL_FLAG_UVRANGE = '<300m'
     CAL_1GC_BL_FREQS = []
 
 elif BAND == 'S3':
@@ -503,7 +503,7 @@ elif BAND == 'S3':
     CAL_1GC_0408_MODEL = ([6.822,0.0,0.0,0.0],[-1.128],'2483MHz')   # Defunct, Model now hardcoded into 1GC_0
     CAL_1GC_BAD_FREQS = ['*:2405~2493MHz',    # Lower band edge 
                         '*:3194~3282MHz']     # Upper band edge
-    CAL_1GC_BL_FLAG_UVRANGE = '<600m'
+    CAL_1GC_BL_FLAG_UVRANGE = '<300m'
     CAL_1GC_BL_FREQS = []
 
 elif BAND == 'S4':
@@ -513,7 +513,7 @@ elif BAND == 'S4':
     CAL_1GC_0408_MODEL = ([6.423,0.0,0.0,0.0],[-1.124],'3000MHz')   # Defunct, Model now hardcoded into 1GC_0
     CAL_1GC_BAD_FREQS = ['*:2600~2790MHz',    # Lower band edge 
                         '*:3375~3600MHz']     # Upper band edge
-    CAL_1GC_BL_FLAG_UVRANGE = '<600m'
+    CAL_1GC_BL_FLAG_UVRANGE = '<300m'
     CAL_1GC_BL_FREQS = []
 
 
@@ -546,7 +546,7 @@ CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase.yaml'
 #   2GC_polmulti.yaml     K delay_and_offset + G complex
 
 # Skip primary beam correction in post-processing
-SKIP_PB = True
+SKIP_PB = False
 
 # ------------------------------------------------------------------------
 #
@@ -570,8 +570,13 @@ WSC_SOURCELIST = False  # Save a component source list alongside the restored im
 WSC_FIELD     = 0      # MS field ID to image
 WSC_STARTCHAN = -1     # First channel to image (-channel-range); -1 = use all
 WSC_ENDCHAN   = -1     # Last channel to image (-channel-range); -1 = use all
-WSC_MINUVL    = ''     # Minimum UV distance in wavelengths (-minuv-l); '' = no cut
-WSC_MAXUVL    = ''     # Maximum UV distance in wavelengths (-maxuv-l); '' = no cut
+WSC_MINUVL    = ''     # Minimum UV distance in wavelengths (-minuv-l); '' = no cut. wsclean only
+WSC_MAXUVL    = ''     # Maximum UV distance in wavelengths (-maxuv-l); '' = no cut. wsclean only
+WSC_MINUV_M   = ''     # Minimum baseline length in metres (-minuvw-m); '' = no cut
+WSC_MAXUV_M   = ''     # Maximum baseline length in metres (-maxuvw-m); '' = no cut
+                       # The metre cuts are used by wsclean and by every self-calibration solve
+                       # (QuartiCal select_uv_range and CASA uvrange, both in metres), and by
+                       # DDFacet/killMS (in km). Set by WSC_BASELINE_CUT below by default.
 WSC_EVEN      = False  # Image even time-slots only (-even-timesteps)
 WSC_ODD       = False  # Image odd time-slots only (-odd-timesteps)
 WSC_INTERVAL0 = None   # First time interval to image (-interval start)
@@ -723,37 +728,21 @@ WSC_LOCALRMS      = False    # Local RMS map for adaptive masking during main de
                               # False disables it, True enables it at the default strength (0.5),
                               # a float enables it at that strength (see generate_syscall_wsclean())
 
-# --- Minimum baseline UV cut ---
-# If True, sets WSC_MINUVL by converting WSC_BASELINE_CUTLENGTH to wavelengths at the band centre.
-# Useful for excluding short baselines that contribute large-scale confusion.
-# WSC_BASELINE_CUTLENGTH can be:
-#   '<value>m'  — a physical length in metres; converted to wavelengths per band (frequency-dependent)
-#   '<value>'   — already in wavelengths; used directly with no frequency scaling
+# --- Minimum baseline cut (metres) ---
+# If True, sets WSC_MINUV_M (wsclean -minuvw-m) to WSC_BASELINE_CUTLENGTH metres, which
+# excludes short baselines that contribute large-scale confusion and RFI. A cut in
+# metres removes the same baselines at every frequency in the band.
 WSC_BASELINE_CUT = True
-# Default: exclude baselines shorter than 500 m for imaging, or 100 m at S-band,
-# where the RFI environment is much cleaner and the short baselines can be kept
-WSC_BASELINE_CUTLENGTH = '100m' if str(BAND).startswith('S') else '500m'
+# Default: the 1GC baseline-flagging range (CAL_1GC_BL_FLAG_UVRANGE), so imaging drops
+# the same short baselines that calibration treats as RFI-affected: 600 m at UHF and L,
+# 300 m at S-band. Before the band is known (no project_info.json yet) there is no cut.
+if 'CAL_1GC_BL_FLAG_UVRANGE' in globals():
+    WSC_BASELINE_CUTLENGTH = float(str(CAL_1GC_BL_FLAG_UVRANGE).strip().lstrip('<').rstrip('m'))
+else:
+    WSC_BASELINE_CUTLENGTH = ''
 
-if WSC_BASELINE_CUT:
-    _cutlen = str(WSC_BASELINE_CUTLENGTH).strip()
-    if _cutlen.endswith('m'):
-        _baseline_m = float(_cutlen[:-1])
-        _speed_of_light = 299792458.  # m / s
-        _band_mid = {
-            'UHF':  816.0e6,
-            'L':   1284.0e6,
-            'S0':  2187.0e6,
-            'S1':  2406.0e6,
-            'S2':  2625.0e6,
-            'S3':  2843.0e6,
-            'S4':  3062.0e6,
-        }
-        if BAND in _band_mid:
-            _wavelength = _speed_of_light / _band_mid[BAND]
-            WSC_MINUVL = '{:.1f}'.format(_baseline_m / _wavelength)
-    else:
-        # Already in wavelengths — use directly, no frequency scaling
-        WSC_MINUVL = '{:.1f}'.format(float(_cutlen))
+if WSC_BASELINE_CUT and WSC_BASELINE_CUTLENGTH != '':
+    WSC_MINUV_M = '{:g}'.format(WSC_BASELINE_CUTLENGTH)
 
 
 # Band modifiers
@@ -871,8 +860,19 @@ BREIZORRO_DILATION = 1
 _3GC_BAND_CENTRE = {'UHF': 816.0e6, 'L': 1284.0e6, 'S0': 2187.0e6, 'S1': 2406.0e6,
                     'S2': 2625.0e6, 'S3': 2843.0e6, 'S4': 3062.0e6}
 _3GC_LAMBDA_M = 299792458. / _3GC_BAND_CENTRE.get(BAND, 1284.0e6)
-_3GC_UVMIN_KM = float(WSC_MINUVL)*_3GC_LAMBDA_M/1e3 if str(WSC_MINUVL).strip() != '' else 0.0
-_3GC_UVMAX_KM = float(WSC_MAXUVL)*_3GC_LAMBDA_M/1e3 if str(WSC_MAXUVL).strip() != '' else 10000.0
+# The metre cuts (WSC_MINUV_M / WSC_MAXUV_M) take precedence over the wavelength ones
+if str(WSC_MINUV_M).strip() != '':
+    _3GC_UVMIN_KM = float(WSC_MINUV_M)/1e3
+elif str(WSC_MINUVL).strip() != '':
+    _3GC_UVMIN_KM = float(WSC_MINUVL)*_3GC_LAMBDA_M/1e3
+else:
+    _3GC_UVMIN_KM = 0.0
+if str(WSC_MAXUV_M).strip() != '':
+    _3GC_UVMAX_KM = float(WSC_MAXUV_M)/1e3
+elif str(WSC_MAXUVL).strip() != '':
+    _3GC_UVMAX_KM = float(WSC_MAXUVL)*_3GC_LAMBDA_M/1e3
+else:
+    _3GC_UVMAX_KM = 10000.0
 
 # 2GC weighting string ('briggs R', 'uniform', 'natural') split for DDFacet
 _3GC_WEIGHT = str(WSC_WEIGHT).split()
@@ -982,7 +982,7 @@ DDF_COLNAME = 'CORRECTED_DATA'
 DDF_CHUNKHOURS = 0.5 # keeps the /dev/shm visibility buffer bounded (DDFacet default 0 loads the whole track)
 DDF_DATASORT = 1
 # [Selection]
-DDF_UVRANGEKM = '[{:.4f},{:.4f}]'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM) # as 2GC WSC_MINUVL/WSC_MAXUVL, converted at the band centre
+DDF_UVRANGEKM = '[{:.4f},{:.4f}]'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM) # as 2GC WSC_MINUV_M/WSC_MAXUV_M in km (wavelength cuts converted at the band centre)
 # [Predict]
 DDF_PREDICTCOLNAME = '' # MODEL_DATA or leave empty to disable predict
 DDF_INITDICOMODEL = ''

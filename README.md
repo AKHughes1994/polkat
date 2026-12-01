@@ -40,7 +40,7 @@ oxkat's direction-dependent (3GC) facet calibration with [DDFacet](https://githu
 
 ### Image-plane UV cuts for short baselines (X-KAT tuning)
 
-The default `config.py` is tuned for X-KAT observations, where spectral fidelity across the band is the priority. Short baselines are excluded with an **image-plane** UV cut (`WSC_BASELINE_CUT = True`, `WSC_BASELINE_CUTLENGTH = '300m'`) rather than by flagging. This addresses the same short-baseline artefacts as `CAL_1GC_BL_MODE` without discarding visibilities, so the same MS can be re-imaged with the full baseline range afterwards (`WSC_BASELINE_CUT = False`) to search for extended structure.
+The default `config.py` is tuned for X-KAT observations, where spectral fidelity across the band is the priority. Short baselines are excluded with a baseline-length cut in metres (`WSC_BASELINE_CUT = True`, which sets `WSC_MINUV_M` from `CAL_1GC_BL_FLAG_UVRANGE`: 600 m at UHF and L, 300 m at S-band) rather than by flagging. The same metre cut is applied to wsclean (`-minuvw-m`), to every self-calibration solve (QuartiCal `select_uv_range` and CASA `uvrange`, both in metres) and to DDFacet/killMS. This addresses the same short-baseline artefacts as `CAL_1GC_BL_MODE` without discarding visibilities, so the same MS can be re-imaged with the full baseline range afterwards (`WSC_BASELINE_CUT = False`) to search for extended structure.
 
 > **IF YOU WANT THE FULL ARRAY OR EXTENDED STRUCTURE, SET `WSC_BASELINE_CUT = False`, OR RUN A SEPARATE IMAGING PASS WITHOUT THE CUT AFTER 2GC. OTHERWISE SHORT BASELINES ARE SILENTLY EXCLUDED.**
 
@@ -277,8 +277,12 @@ Most 2GC imaging parameters are in `config.py` after `# wsclean and 2GC defaults
 
 ```python
 # Data selection
-WSC_MINUVL = ''  # Minimum uv-distance in wavelengths (empty for no restriction)
-WSC_MAXUVL = ''  # Maximum uv-distance in wavelengths (empty for no restriction)
+WSC_MINUV_M = '' # Minimum baseline length in metres (empty for no restriction); set from
+                 # CAL_1GC_BL_FLAG_UVRANGE when WSC_BASELINE_CUT = True. Used by wsclean and
+                 # by every self-calibration solve
+WSC_MAXUV_M = '' # Maximum baseline length in metres (empty for no restriction)
+WSC_MINUVL = ''  # Minimum uv-distance in wavelengths (empty for no restriction), wsclean only
+WSC_MAXUVL = ''  # Maximum uv-distance in wavelengths (empty for no restriction), wsclean only
                  # Useful for matching angular scales across frequency
 WSC_TUKEYTAPER = 3000.0  # Inner Tukey taper in wavelengths; suppresses emission on scales
                          # larger than ~1/taper radians

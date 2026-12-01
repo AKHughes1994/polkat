@@ -33,9 +33,18 @@ Which field each table is taken from:
         primary's with CAL_1GC_AMP_FROM_PRIMARY
     Df  always the primary: one solution, or one per primary scan with DF_PER_SCAN
     Xf  always the polang cal
+
+Every solve and applycal goes through run_casa, which first checks that every
+gain table it applies exists. If one is missing the step is skipped, and so is
+anything that depends on its output, instead of running on a missing or stale
+table. A solve that does not write its table, or a task that raises, is
+recorded as failed. The end of the log has a summary of every failed or
+skipped step, or says that nothing failed.
 """
 
 import glob
+import json
+import os
 import shutil
 import time
 import datetime
@@ -360,6 +369,13 @@ def delay_field(field):
 DF_PER_SCAN = False
 DF_COMBINE = '' if DF_PER_SCAN else 'scan'
 
+# Delay check on the primary: the working K (solved after the residual flagging)
+# must have max |delay| below DELAY_CHECK_FACTOR x the max |delay| of K0. If not,
+# the first reference antenna is dropped and K re-solved, until one passes. The
+# dropped antennas are removed from ref_ant in project_info.json and listed under
+# ref_ant_dropped. If every reference antenna fails, the script stops.
+DELAY_CHECK_FACTOR = 10.0
+
 
 # ---------------------------------------------------------------------------- #
 # ---------------------------------------------------------------------------- #
@@ -514,6 +530,102 @@ def save_flags(versionname):
         versionname=versionname)
 
 
+# ------- Step tracking: skip steps whose input tables are missing, summarise at the end
+
+PROBLEMS = []   # (status, step, reason), status 'SKIPPED' or 'FAILED', in the order they happened
+
+def record(status, step, reason):
+    """Log a failed or skipped step and keep it for the summary."""
+    print(f'*** {status}: {step} ({reason})')
+    PROBLEMS.append((status, step, reason))
+
+def inputs_ready(step, tables):
+    """
+    True if every table in `tables` exists. Otherwise `step` is recorded as
+    skipped, naming the missing tables, and False is returned.
+    """
+    missing = [t for t in tables if t != '' and not os.path.isdir(t)]
+    if missing:
+        record('SKIPPED', step, 'missing input table(s): ' + ', '.join(os.path.basename(t) for t in missing))
+        return False
+    return True
+
+def run_casa(step, task, output=None, inputs=(), **kwargs):
+    """
+    Run the CASA `task` with `kwargs` if every table in its gaintable list, and
+    in `inputs`, exists; otherwise record `step` as skipped.
+
+    `output` is the table the task writes. A table left by an earlier run is
+    removed first, even if the step is then skipped (unless the task appends to
+    it), so a skipped or failed solve never leaves a stale table behind for later
+    steps. If the task raises, or does not write `output`, the step is recorded
+    as failed.
+
+    Returns True when the step ran and its output (if any) exists.
+    """
+    if output is not None and not kwargs.get('append', False) and os.path.isdir(output):
+        shutil.rmtree(output)
+    if not inputs_ready(step, list(inputs) + list(kwargs.get('gaintable', []))):
+        return False
+    try:
+        task(**kwargs)
+    except Exception as e:
+        record('FAILED', step, f'{type(e).__name__}: {e}')
+        return False
+    if output is not None and not os.path.isdir(output):
+        record('FAILED', step, f'did not write {os.path.basename(output)}; check the CASA log')
+        return False
+    return True
+
+def print_summary():
+    """Print every failed or skipped step and reference antenna change, or that nothing failed."""
+    print('\n' + '='*60)
+    if not PROBLEMS:
+        print('1GC_05 summary: every step ran, nothing failed or was skipped')
+    else:
+        n_failed = sum(1 for s in PROBLEMS if s[0] == 'FAILED')
+        n_skipped = sum(1 for s in PROBLEMS if s[0] == 'SKIPPED')
+        n_refant = sum(1 for s in PROBLEMS if s[0] == 'REFANT')
+        print(f'1GC_05 summary: {n_failed} step(s) failed, {n_skipped} skipped because an input table was missing, '
+              f'{n_refant} reference antenna(s) dropped')
+        for status, step, reason in PROBLEMS:
+            print(f'  {status:<8s} {step}')
+            print(f'           {reason}')
+    print('='*60 + '\n')
+
+def max_abs_delay(ktable):
+    """
+    Largest unflagged |delay| (ns) in the K table `ktable`, or nan if there is
+    none. Used on the primary's K0 and K before any other field is appended.
+    """
+    tb.open(ktable)
+    fparam = tb.getcol('FPARAM')
+    flag = tb.getcol('FLAG')
+    tb.close()
+    good = np.abs(fparam[~flag])
+    return float(good.max()) if good.size else float('nan')
+
+def update_project_ref_ant(refants, dropped, reason):
+    """Write the remaining reference antennas to project_info.json, and add `dropped` to ref_ant_dropped."""
+    with open('project_info.json') as f:
+        info = json.load(f)
+    info['ref_ant'] = ','.join(refants)
+    info['ref_ant_dropped'] = list(info.get('ref_ant_dropped', [])) + list(dropped)
+    info['ref_ant_dropped_reason'] = reason
+    with open('project_info.json', 'w') as f:
+        json.dump(info, f, indent=4)
+    print(f'project_info.json: ref_ant = {info["ref_ant"]}, ref_ant_dropped = {info["ref_ant_dropped"]}')
+
+def stop_delay_failed(message):
+    """Record the failed delay solve, print the summary and stop the script."""
+    print('\n' + '!'*60)
+    print(f'ERROR: delay calibration of the primary failed. {message}')
+    print('!'*60)
+    record('FAILED', f'K on primary {bpcal_name} (working)', message)
+    print_summary()
+    sys.exit(f'1GC_05 stopped: delay calibration of the primary {bpcal_name} failed')
+
+
 # ---------------------------------------------------------------------------- #
 # ---------------------------------------------------------------------------- #
 # ------------------------------- WORKFLOW ----------------------------------- #
@@ -648,16 +760,11 @@ if pacal_name != '' and pacal_name != bpcal_name and pacal_name not in pcal_name
 # ---------------------------------------------------------------------------- #
 # ---------------------------------------------------------------------------- #
 
-def solve_primary(k, gp, bp, g, df, df_append):
-    """
-    The full chain on the primary: K, then Gp (applying K), B (K, Gp),
-    G (K, Gp, B) and Df (K, Gp, B, G). The bandpass is flagged before G is
-    solved against it, and Df solutions above 0.1 are clipped.
-    """
-
-    # ------- K (primary; no prior calibration). Delays use the full band and
-    # all baselines, so the uvrange and spw selections are left off
-    gaincal(vis=myms,
+def solve_primary_k(k, stage):
+    """K on the primary (no prior calibration), with the current ref_ant. Returns True if K was written."""
+    # Delays use the full band and all baselines, so the uvrange and spw selections are left off
+    return run_casa(f'K on primary {bpcal_name} ({stage}, refant {ref_ant})', gaincal, output=k,
+        vis=myms,
         field=bpcal_name,
         caltable=k,
         # uvrange=primary_uvrange_use,
@@ -666,10 +773,76 @@ def solve_primary(k, gp, bp, g, df, df_append):
         gaintype='K',
         solint='inf')
 
+def check_primary_delays(k):
+    """
+    Compare the max |delay| of the primary in `k` with that in K0. While it is
+    not below DELAY_CHECK_FACTOR x the K0 value, drop the first reference
+    antenna and re-solve `k`. Dropped antennas are removed from ref_ant (here
+    and in project_info.json). Stops the script if no reference antenna passes.
+    """
+    global ref_ant
+
+    if not os.path.isdir(ktab0) or not os.path.isdir(k):
+        record('SKIPPED', f'delay check on primary {bpcal_name}', 'K0 or K was not written')
+        return
+
+    k0_max = max_abs_delay(ktab0)
+    if not np.isfinite(k0_max):
+        record('SKIPPED', f'delay check on primary {bpcal_name}', 'K0 has no unflagged primary delays')
+        return
+    limit = DELAY_CHECK_FACTOR * k0_max
+
+    refants = [a.strip() for a in str(ref_ant).split(',') if a.strip() != '']
+    dropped = []
+
+    while True:
+        k_max = max_abs_delay(k)
+        print(f'Delay check (refant {refants[0]}): max |K| = {k_max:.3f} ns, '
+              f'max |K0| = {k0_max:.3f} ns, limit {DELAY_CHECK_FACTOR:g} x K0 = {limit:.3f} ns')
+        if np.isfinite(k_max) and k_max < limit:
+            print(f'Delay check passed with refant {refants[0]}')
+            break
+
+        reason = (f'max |K| {k_max:.3f} ns not below {DELAY_CHECK_FACTOR:g} x max |K0| '
+                  f'({limit:.3f} ns) with refant {refants[0]}')
+        if len(refants) == 1:
+            if dropped:
+                stop_delay_failed(f'{reason}; every reference antenna was tried '
+                                  f'(dropped {", ".join(dropped)}, last {refants[0]})')
+            stop_delay_failed(f'{reason}, and it is the only reference antenna')
+
+        bad = refants.pop(0)
+        dropped.append(bad)
+        ref_ant = ','.join(refants)
+        print(f'*** Delay check failed: {reason}. Dropping reference antenna {bad}, '
+              f're-solving K with refant {refants[0]}')
+        record('REFANT', f'dropped reference antenna {bad}', reason)
+
+        if not solve_primary_k(k, 'working'):
+            stop_delay_failed(f'K re-solve with refant {refants[0]} did not write {os.path.basename(k)}')
+
+    if dropped:
+        update_project_ref_ant(refants, dropped,
+                               f'1GC_05: working K max |delay| not below {DELAY_CHECK_FACTOR:g} x K0 with these as refant')
+
+def solve_primary(k, gp, bp, g, df, df_append, stage, check_delays=False):
+    """
+    The full chain on the primary: K, then Gp (applying K), B (K, Gp),
+    G (K, Gp, B) and Df (K, Gp, B, G). The bandpass is flagged before G is
+    solved against it, and Df solutions above 0.1 are clipped. With
+    `check_delays`, K is checked against K0 (check_primary_delays) before
+    anything is solved against it. `stage` labels the steps in the summary.
+    """
+
+    # ------- K (primary; no prior calibration)
+    if solve_primary_k(k, stage) and check_delays:
+        check_primary_delays(k)
+
     k_term = (k, bpcal_name, delay_interp(bpcal_name, bpcal_name))
 
     # ------- Gp (primary; apply K) -- Type G, phase-only
-    gaincal(vis=myms,
+    run_casa(f'Gp on primary {bpcal_name} ({stage})', gaincal, output=gp,
+        vis=myms,
         field=bpcal_name,
         uvrange=primary_uvrange_use,
         spw=myspw,
@@ -682,7 +855,8 @@ def solve_primary(k, gp, bp, g, df, df_append):
         **tables(k_term))
 
     # ------- B (primary; apply K, Gp)
-    bandpass(vis=myms,
+    if run_casa(f'B on primary {bpcal_name} ({stage})', bandpass, output=bp,
+        vis=myms,
         field=bpcal_name,
         uvrange=primary_uvrange_use,
         caltable=bp,
@@ -694,13 +868,14 @@ def solve_primary(k, gp, bp, g, df, df_append):
         minsnr=3.0,
         bandtype='B',
         fillgaps=gapfill,
-        **tables(k_term, (gp, bpcal_name, 'linear')))
+        **tables(k_term, (gp, bpcal_name, 'linear'))):
 
-    flag_bandpass(bp)
-    debug_flags()
+        flag_bandpass(bp)
+        debug_flags()
 
     # ------- G (primary; apply K, Gp, B) -- Type T, amp-only
-    gaincal(vis=myms,
+    run_casa(f'G on primary {bpcal_name} ({stage})', gaincal, output=g,
+        vis=myms,
         field=bpcal_name,
         uvrange=primary_uvrange_use,
         spw=myspw,
@@ -714,7 +889,8 @@ def solve_primary(k, gp, bp, g, df, df_append):
 
     # ------- Df (primary; apply K, Gp, B, G)
     # The primary is unpolarised, so all of its cross-hand signal is leakage
-    polcal(vis=myms,
+    if run_casa(f'Df on primary {bpcal_name} ({stage})', polcal, output=df,
+        vis=myms,
         field=bpcal_name,
         uvrange=primary_uvrange_use,
         caltable=df,
@@ -724,20 +900,21 @@ def solve_primary(k, gp, bp, g, df, df_append):
         combine=DF_COMBINE,
         **tables(k_term, (gp, bpcal_name, 'linear'), (bp, bpcal_name, 'linear'),
                  (g, bpcal_name, 'linear')),
-        **({'append': False} if df_append is False else {}))
+        **({'append': False} if df_append is False else {})):
 
-    clip_leakage(df)
-    debug_flags()
+        clip_leakage(df)
+        debug_flags()
 
 
 # --------------------------- Stage 0 ------------------------------------- #
 # Solve on the primary as delivered, apply, and flag its residuals against the
 # model. These tables are only used for this flagging.
 
-solve_primary(ktab0, gptab0, bptab0, gtab0, dftab0, df_append=False)
+solve_primary(ktab0, gptab0, bptab0, gtab0, dftab0, df_append=False, stage='stage 0')
 
 # ------- Correct primary data with K0, Gp0, B0, G0, Df0
-applycal(vis=myms,
+if run_casa(f'applycal primary {bpcal_name} (stage 0)', applycal,
+    vis=myms,
     field=bpcal_name,
     parang=False,
     flagbackup=False,
@@ -745,24 +922,27 @@ applycal(vis=myms,
              (gptab0, bpcal_name, 'linear'),
              (bptab0, bpcal_name, 'linear'),
              (gtab0, bpcal_name, 'linear'),
-             (dftab0, bpcal_name, 'linear')))
+             (dftab0, bpcal_name, 'linear'))):
 
-debug_flags()
+    debug_flags()
 
-# ------- Flag primary on CORRECTED_DATA - MODEL_DATA
-flag_calibrator(bpcal_name, 'residual')
-save_flags('bpcal_residual_flags')
+    # ------- Flag primary on CORRECTED_DATA - MODEL_DATA
+    flag_calibrator(bpcal_name, 'residual')
+    save_flags('bpcal_residual_flags')
 
-if BASED_FLAGGER and 'primary' in BASED_FLAGGER_FIELDS_LIST:
-    run_based_flagger(bpcal_name, '_bpcal', 'primary',
-                      flag_fields_arg=BASED_FLAGGER_ALL_FIELDS_ARG)
+    if BASED_FLAGGER and 'primary' in BASED_FLAGGER_FIELDS_LIST:
+        run_based_flagger(bpcal_name, '_bpcal', 'primary',
+                          flag_fields_arg=BASED_FLAGGER_ALL_FIELDS_ARG)
+
+else:
+    record('SKIPPED', f'residual flagging of primary {bpcal_name}', 'its stage 0 applycal did not run')
 
 
 # --------------------------- Working tables ------------------------------ #
 # Re-solve the full chain on the flagged primary. K, B and Df from here are
 # applied to every field.
 
-solve_primary(ktab, gptab, bptab, gtab, dftab, df_append=None)
+solve_primary(ktab, gptab, bptab, gtab, dftab, df_append=None, stage='working', check_delays=True)
 
 
 # ---------------------------------------------------------------------------- #
@@ -777,19 +957,21 @@ solve_primary(ktab, gptab, bptab, gtab, dftab, df_append=None)
 cal_fields = (([pacal_name] if pacal_name != '' else [])
               + [pcal for pcal in pcal_names if pcal != bpcal_name and pcal != pacal_name])
 
-def solve_calibrator(field, gp, g, k):
+def solve_calibrator(field, gp, g, k, stage):
     """
     Phase (Gp), then amplitude (G), then delay (K) solutions on a secondary or
     the polang cal, against the primary's working K, B and Df. All three are
     appended to tables already holding the primary's solutions. K is skipped
-    with CAL_1GC_DELAY_FROM_PRIMARY.
+    with CAL_1GC_DELAY_FROM_PRIMARY. `stage` labels the steps in the summary.
     """
     from_primary = [(ktab, bpcal_name, delay_interp(field, bpcal_name)),
                     (bptab, bpcal_name, 'linear'),
                     (dftab, bpcal_name, 'linear')]
 
+    # The tables are appended to, so they must already hold the primary's solutions
     # ------- Gp (apply K, B, Df from primary) -- Type G, phase-only
-    gaincal(vis=myms,
+    run_casa(f'Gp on {field} ({stage})', gaincal, output=gp, inputs=[gp],
+        vis=myms,
         field=field,
         uvrange=myuvrange,
         spw=myspw,
@@ -803,7 +985,8 @@ def solve_calibrator(field, gp, g, k):
         **tables(*from_primary))
 
     # ------- G (apply K, B, Df from primary, Gp from this field) -- Type T, amp-only
-    gaincal(vis=myms,
+    run_casa(f'G on {field} ({stage})', gaincal, output=g, inputs=[g],
+        vis=myms,
         field=field,
         uvrange=myuvrange,
         spw=myspw,
@@ -819,7 +1002,8 @@ def solve_calibrator(field, gp, g, k):
     # ------- K (apply B, Df from primary, Gp, G from this field), full band and
     # all baselines as for the primary
     if not CAL_1GC_DELAY_FROM_PRIMARY:
-        gaincal(vis=myms,
+        run_casa(f'K on {field} ({stage})', gaincal, output=k, inputs=[k],
+            vis=myms,
             field=field,
             caltable=k,
             # uvrange=myuvrange,
@@ -839,12 +1023,13 @@ def solve_calibrator(field, gp, g, k):
 # flagging.
 
 for field in cal_fields:
-    solve_calibrator(field, gptab0, gtab0, ktab0)
+    solve_calibrator(field, gptab0, gtab0, ktab0, stage='stage 0')
 
 for field in cal_fields:
 
     # -------- Applycal (B, Df from primary, K0, Gp0, G0 from this field) and Flag
-    applycal(vis=myms,
+    if not run_casa(f'applycal {field} (stage 0)', applycal,
+        vis=myms,
         field=field,
         parang=False,
         flagbackup=False,
@@ -852,7 +1037,9 @@ for field in cal_fields:
                  (bptab, bpcal_name, 'linear'),
                  (gptab0, field, 'linear'),
                  (gtab0, amp_field(field), 'linear'),
-                 (dftab, bpcal_name, 'linear')))
+                 (dftab, bpcal_name, 'linear'))):
+        record('SKIPPED', f'flagging of {field} (stage 0)', 'its stage 0 applycal did not run')
+        continue
 
     debug_flags()
     flag_calibrator(field, 'corrected')
@@ -873,13 +1060,14 @@ for field in cal_fields:
 # Re-solve on the flagged calibrators. These are the solutions applied.
 
 for field in cal_fields:
-    solve_calibrator(field, gptab, gtab, ktab)
+    solve_calibrator(field, gptab, gtab, ktab, stage='working')
 
 # ------- Flux scale: bootstrap every calibrator's G onto the primary's scale.
 # With the primary as the only calibrator there is nothing to scale, so G is
 # applied as it is.
 if cal_fields:
-    fluxscale(vis=myms,
+    run_casa('fluxscale', fluxscale, output=ftab, inputs=[gtab],
+        vis=myms,
         caltable=gtab,
         fluxtable=ftab,
         reference=bpcal_name,
@@ -899,8 +1087,10 @@ def solve_kcross(scan=None):
     """
     KCROSS (cross-hand delay) on the polang cal, applying its K, Gp, G and the
     primary's B. `scan` restricts the solve to a comma-separated scan list.
+    Returns True if KCROSS was written.
     """
-    gaincal(vis = myms,
+    return run_casa(f'KCROSS on {pacal_name}' + (f' (scans {scan})' if scan is not None else ''), gaincal, output=kcross,
+        vis = myms,
         field = pacal_name,
         **({'scan': scan} if scan is not None else {}),
         spw = kcross_spw,
@@ -924,7 +1114,8 @@ def solve_df_with_kcross(df):
     commute, so Df must be re-solved whenever KCROSS is applied; otherwise the
     original (KCROSS-free) Df is incoherent with the applied KCROSS/Xf terms.
     """
-    polcal(vis=myms,
+    if run_casa(f'Df with KCROSS on primary {bpcal_name}', polcal, output=df,
+        vis=myms,
         field=bpcal_name,
         uvrange=primary_uvrange_use,
         caltable=df,
@@ -936,13 +1127,17 @@ def solve_df_with_kcross(df):
                  (gptab, bpcal_name, 'linear'),
                  (bptab, bpcal_name, 'linear'),
                  (gtab, bpcal_name, 'linear'),
-                 (kcross, pacal_name, 'linear')))
+                 (kcross, pacal_name, 'linear'))):
 
-    clip_leakage(df)
+        clip_leakage(df)
 
 def solve_xf(xf_terms, scan=None):
-    """Xf (cross-hand phase) on the polang cal; `scan` restricts the solve to a scan list."""
-    polcal(vis = myms,
+    """
+    Xf (cross-hand phase) on the polang cal; `scan` restricts the solve to a
+    scan list. Returns True if Xf was written.
+    """
+    return run_casa(f'Xf on {pacal_name}' + (f' (scans {scan})' if scan is not None else ''), polcal, output=xftab,
+        vis = myms,
         field = pacal_name,
         **({'scan': scan} if scan is not None else {}),
         uvrange = myuvrange,
@@ -959,7 +1154,8 @@ if pacal_name != '':
 
     # ------- Polang cal model: replaces the 1 Jy placeholder used for its
     # parallel-hand solves with the polarised model (POLANG_MOD in config.py)
-    setjy(vis=myms,
+    run_casa(f'setjy polarised model on {pacal_name}', setjy,
+        vis=myms,
         field=pacal_name,
         standard='manual',
         fluxdensity = POLANG_MOD,
@@ -994,7 +1190,8 @@ if pacal_name != '':
 
         if XF_SKIP_KCROSS:
             # Moved aside straight away, so it is never applied
-            move_aside(kcross, 'Moving KCROSS to: {} (will not be used)')
+            if os.path.isdir(kcross):
+                move_aside(kcross, 'Moving KCROSS to: {} (will not be used)')
         else:
             print(f"  Re-solving Df (leakage) with KCROSS included: {dftab6}")
             solve_df_with_kcross(dftab6)
@@ -1009,12 +1206,22 @@ if pacal_name != '':
                     (dftab, bpcal_name, 'linear')]
         if not XF_SKIP_KCROSS:
             xf_terms.append((kcross, pacal_name, 'linear'))
-        solve_xf(xf_terms)
+        xf_solved = solve_xf(xf_terms)
 
         # Cross-hand tables, fields and interp for the final applycal
         cross_table = [xftab] if XF_SKIP_KCROSS else [kcross, xftab]
         cross_field = [pacal_name] if XF_SKIP_KCROSS else [pacal_name, pacal_name]
         cross_interp = ['linear'] if XF_SKIP_KCROSS else ['linear', 'linear']
+
+        if not xf_solved and XF_MODE == 'auto':
+            # No CASA Xf (it, or KCROSS or Df6 before it, failed): hand over to the manual solver
+            print("✗ No CASA Xf table; falling back to the manual XF solver")
+            if os.path.isdir(kcross):
+                move_aside(kcross, 'Moving KCROSS to: {} (will not be used)')
+            dftab = dftab_original
+            manual_XF = True
+
+    if (XF_MODE == 'casa' or XF_MODE == 'auto') and not manual_XF and os.path.isdir(xftab):
 
         # ------- Continuity check: a cross-hand phase that jumps by more than
         # XF_AUTO_ANG_JUMP between channels within a scan has gone wrong
@@ -1107,8 +1314,19 @@ if pacal_name != '':
 
     if XF_MODE == 'manual' or manual_XF:
         print(f"Cross-hand phase mode is {XF_MODE} (or auto detected a large phase jump? {manual_XF}); solving manual solutions")
-        # Run in this namespace: the solver reads (and may reset) its tables here
-        exec(open('tools/manual_XF_solver.py').read())
+        # Run in this namespace: the solver reads (and may reset) its tables here.
+        # It applies K, B, Gp, G and the original Df to the polang cal and writes Xf.
+        # An Xf left by an earlier run is removed so it is never applied in its place.
+        if os.path.isdir(xftab):
+            shutil.rmtree(xftab)
+        if inputs_ready('manual Xf solver', [ktab, bptab, gptab, gtab, dftab_original]):
+            try:
+                exec(open('tools/manual_XF_solver.py').read())
+            except Exception as e:
+                record('FAILED', 'manual Xf solver', f'{type(e).__name__}: {e}')
+            else:
+                if not os.path.isdir(xftab):
+                    record('FAILED', 'manual Xf solver', f'did not write {os.path.basename(xftab)}; check the log above')
 
         # The manual solver writes a single Xf table, no KCROSS
         cross_table = [xftab]
@@ -1129,7 +1347,9 @@ if pacal_name != '':
 
     # --- Optional: resolve the +/-180 deg degeneracy to a reference phase ---
     # Applied to whichever Xf table is active (solved or overridden above).
-    if str(XF_REFERENCE_PHASE) != '':
+    if str(XF_REFERENCE_PHASE) != '' and not os.path.isdir(xftab):
+        record('SKIPPED', f'Xf phase degeneracy fix to {XF_REFERENCE_PHASE} deg', f'missing input table(s): {os.path.basename(xftab)}')
+    elif str(XF_REFERENCE_PHASE) != '':
         _ref_rad = np.deg2rad(float(XF_REFERENCE_PHASE))
         _n_flip  = 0
         tb.open(xftab, nomodify=False)
@@ -1183,9 +1403,10 @@ def apply_all(field, phase_from, amp_from, parang):
     Apply the working tables to `field`, taking phases from `phase_from` and
     amplitudes from `amp_from`; delays follow `phase_from` unless
     CAL_1GC_DELAY_FROM_PRIMARY. B and Df always come from the primary, the
-    cross-hand terms from the polang cal.
+    cross-hand terms from the polang cal. Returns True if the applycal ran.
     """
-    applycal(vis=myms,
+    return run_casa(f'applycal {field}', applycal,
+        vis=myms,
         field=field,
         parang=parang,
         flagbackup=False,
@@ -1194,7 +1415,8 @@ def apply_all(field, phase_from, amp_from, parang):
         interp=[delay_interp(field, delay_field(phase_from)), 'linear', 'linear', 'linear', 'linear'] + cross_interp)
 
 # ------- Primary: its own tables, the original Df, no cross-hand terms
-applycal(vis=myms,
+run_casa(f'applycal primary {bpcal_name}', applycal,
+    vis=myms,
     field=bpcal_name,
     parang=False,
     flagbackup=False,
@@ -1216,8 +1438,10 @@ for pcal in pcal_names:
 # ------- Targets: delays and phases from their paired secondary (target_cal_map),
 # amplitudes per target_amp_cal_map, then target flagging
 for i, target in enumerate(targets):
-    apply_all(target, target_cal_map[i], target_amp_cal_map[i], parang_target)
-    flag_target(target)
+    if apply_all(target, target_cal_map[i], target_amp_cal_map[i], parang_target):
+        flag_target(target)
+    else:
+        record('SKIPPED', f'flagging of target {target}', 'its applycal did not run')
 
 # ---- Aggressive flagging of CAL_1GC_BL_FREQS (CAL_1GC_AGGRESSIVE_FLAGS in config.py)
 if CAL_1GC_AGGRESSIVE_FLAGS and CAL_1GC_BL_FREQS != []:
@@ -1227,6 +1451,8 @@ if CAL_1GC_AGGRESSIVE_FLAGS and CAL_1GC_BL_FREQS != []:
         flagbackup=False)
 
 save_flags('1GC_flags')
+
+print_summary()
 
 if pacal_name == '':
     sys.exit('Ending Early! No polarization angle calibrator')

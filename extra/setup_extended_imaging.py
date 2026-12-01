@@ -32,8 +32,8 @@ Examples:
   python3 extra/setup_extended_imaging.py "field*.ms" -m img_field_mask.fits
 
 Regardless of config.py, this script always forces mf-weighting on and the
-inner Tukey taper / minuv-l / maxuv-l cuts off, so every image uses the full
-baseline range.
+inner Tukey taper and the minuv-l / maxuv-l / minuvw-m / maxuvw-m cuts off, so
+every image uses the full baseline range.
 '''
 
 
@@ -194,6 +194,8 @@ def main():
                 tukeytaper=False,
                 minuvl='',
                 maxuvl='',
+                minuvm='',
+                maxuvm='',
                 sourcelist=False,
                 absmem=absmem)
         for call in imcall:
@@ -237,6 +239,8 @@ def main():
             tukeytaper=False,
             minuvl='',
             maxuvl='',
+            minuvm='',
+            maxuvm='',
             absmem=absmem)
     for call in imcall:
         syscall += prefix + call + '\n\n'

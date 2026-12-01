@@ -400,7 +400,9 @@ def main():
                         # image (WSCMA step), which always applies the UV cut regardless of
                         tukeytaper = cfg.WSC_TUKEYTAPER,
                         minuvl = cfg.WSC_MINUVL,
-                        maxuvl = cfg.WSC_MAXUVL)
+                        maxuvl = cfg.WSC_MAXUVL,
+                        minuvm = cfg.WSC_MINUV_M,
+                        maxuvm = cfg.WSC_MAXUV_M)
 
         if SNAP_DRY_RUN:
             for syscall in imcall:

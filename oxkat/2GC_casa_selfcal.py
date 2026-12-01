@@ -62,14 +62,15 @@ if CAL_MODE not in MODE_SETTINGS:
 # Pick the gaincal settings for the chosen mode
 settings = MODE_SETTINGS[CAL_MODE]
 
-# Baselines used for the solve: the imaging UV cut (WSC_MINUVL/WSC_MAXUVL) if set, else all
+# Baselines used for the solve: the baseline cut in metres (WSC_MINUV_M/WSC_MAXUV_M)
+# if set, else all, matching the QuartiCal solves
 myuvrange = ''
-if WSC_MINUVL != '' and WSC_MAXUVL != '':
-    myuvrange = str(WSC_MINUVL)+'~'+str(WSC_MAXUVL)+'lambda'
-elif WSC_MINUVL != '':
-    myuvrange = '>'+str(WSC_MINUVL)+'lambda'
-elif WSC_MAXUVL != '':
-    myuvrange = '<'+str(WSC_MAXUVL)+'lambda'
+if str(WSC_MINUV_M) != '' and str(WSC_MAXUV_M) != '':
+    myuvrange = str(WSC_MINUV_M)+'~'+str(WSC_MAXUV_M)+'m'
+elif str(WSC_MINUV_M) != '':
+    myuvrange = '>'+str(WSC_MINUV_M)+'m'
+elif str(WSC_MAXUV_M) != '':
+    myuvrange = '<'+str(WSC_MAXUV_M)+'m'
 
 
 # Timestamped output table in GAINTABLES, suffix set by the mode

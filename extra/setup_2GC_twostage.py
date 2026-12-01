@@ -137,11 +137,14 @@ def main():
                 ref_ant_arg = 0
 
 
-    # The imaging UV cut and taper are used for the blind/datamask images and self-calibration
+    # The baseline cut (metres) and taper are used for the blind/datamask images and
+    # self-calibration; QuartiCal's select_uv_range takes metres
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl = cfg.WSC_MINUVL
     maxuvl = cfg.WSC_MAXUVL
-    print(gen.col('UV Range')+f'UV range used for masking/self-calibration: [{minuvl}, {maxuvl}]')
+    minuvm = cfg.WSC_MINUV_M
+    maxuvm = cfg.WSC_MAXUV_M
+    print(gen.col('UV Range')+'Baselines used for masking/self-calibration: '+gen.uv_range_label(minuvm, maxuvm))
 
     # ------------------------------------------------------------------------------
     #
@@ -273,6 +276,8 @@ def main():
                         tukeytaper=tukeytaper,
                         minuvl = minuvl,
                         maxuvl = maxuvl,
+                        minuvm = minuvm,
+                        maxuvm = maxuvm,
                         absmem = absmem)
                 for call in imcall: 
                     syscall += prefix + call + '\n\n'
@@ -332,6 +337,8 @@ def main():
                     tukeytaper=tukeytaper,
                     minuvl = minuvl,
                     maxuvl = maxuvl,
+                    minuvm = minuvm,
+                    maxuvm = maxuvm,
                     automask = cfg.WSC_SHALLOWMASK,
                     localrms = cfg.WSC_SHALLOWMASK_LOCALRMS,
                     autothreshold = cfg.WSC_SHALLOWMASK_AUTOTHRESHOLD,
@@ -402,10 +409,7 @@ def main():
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
                 for term, _, new_fi in freq_int_overrides_stage1:
                     extra_args += f' {term}.freq_interval={new_fi}'
-                if maxuvl != '' or minuvl != '':
-                    minuv_val = minuvl if minuvl != '' else '0'
-                    maxuv_val = maxuvl if maxuvl != '' else '0'
-                    extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                extra_args += gen.quartical_uv_range(minuvm, maxuvm)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE1,
                         myms = myms,
                         extra_args = extra_args)
@@ -458,6 +462,8 @@ def main():
                     tukeytaper=tukeytaper,
                     minuvl = minuvl,
                     maxuvl = maxuvl,
+                    minuvm = minuvm,
+                    maxuvm = maxuvm,
                     # qu_automask_scale = 1.0,
                     localrms = cfg.WSC_INTER_LOCALRMS,
                     automask = cfg.WSC_INTER_AUTOMASK,
@@ -531,8 +537,7 @@ def main():
                 if not cfg.CAL_1GC_APPLYPARANG:
                     # Last solve: derotate CORRECTED_DATA back to the sky frame.
                     extra_args += ' output.apply_p_jones_inv=true'
-                if maxuvl != '' or minuvl != '':
-                    extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                extra_args += gen.quartical_uv_range(minuvm, maxuvm)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
                         myms = stage2_ms,
                         extra_args = extra_args)
@@ -544,8 +549,7 @@ def main():
             # (QuartiCal only; CASA applies parang itself in stage 2)
             if not cfg.CAL_1GC_APPLYPARANG and not USE_CASA:
                 fallback_extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
-                if maxuvl != '' or minuvl != '':
-                    fallback_extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                fallback_extra_args += gen.quartical_uv_range(minuvm, maxuvm)
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
                     gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE2, myms=stage2_ms, extra_args=fallback_extra_args)
 
@@ -627,6 +631,8 @@ def main():
                     tukeytaper=False,
                     minuvl = '',
                     maxuvl = '',
+                    minuvm = '',
+                    maxuvm = '',
                     pol='I',
                     sourcelist = False,
                     absmem = absmem)

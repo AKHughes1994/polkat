@@ -95,7 +95,9 @@ def main():
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl = cfg.WSC_MINUVL
     maxuvl = cfg.WSC_MAXUVL
-    print(gen.col('UV Range')+f'UV range used for peeling/imaging: [{minuvl}, {maxuvl}]')
+    minuvm = cfg.WSC_MINUV_M
+    maxuvm = cfg.WSC_MAXUV_M
+    print(gen.col('UV Range')+'Baselines used for peeling/imaging: '+gen.uv_range_label(minuvm, maxuvm))
 
 
     # ------------------------------------------------------------------------------
@@ -357,10 +359,7 @@ def main():
                 peel_args += ' input_model.apply_p_jones=true output.apply_p_jones_inv=true'
             else:
                 peel_args += ' input_model.apply_p_jones=false output.apply_p_jones_inv=false'
-            if maxuvl != '' or minuvl != '':
-                minuv_val = minuvl if minuvl != '' else '0'
-                maxuv_val = maxuvl if maxuvl != '' else '0'
-                peel_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+            peel_args += gen.quartical_uv_range(minuvm, maxuvm)
             peel_call = (CONTAINER_RUNNER+QUARTICAL_CONTAINER+' ' if USE_SINGULARITY else '') + \
                 gen.generate_syscall_quartical(yaml = cfg.CAL_3GC_PEEL_YAML, myms = peel_ms, extra_args = peel_args)
             step['syscall'] = peel_call
@@ -401,6 +400,8 @@ def main():
                     tukeytaper = tukeytaper,
                     minuvl = minuvl,
                     maxuvl = maxuvl,
+                    minuvm = minuvm,
+                    maxuvm = maxuvm,
                     chanout = cfg.WSC_PCAL_CHANNELSOUT,
                     nomodel=True,
                     sourcelist = False,
