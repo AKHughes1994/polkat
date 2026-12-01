@@ -315,7 +315,12 @@ def split_steps(input_ms, out_ms, filename_targetname, stamp, stage, id_stem, co
         return steps, feed_frame, None
 
     print(gen.col('Frame')+f'DATA (feed frame) split, 2GC gains re-applied without parang into {target_col} of {out_ms}')
-    add_step('SPL', f'Split DATA (feed frame) of {input_ms} into {out_ms}', split_call('data'))
+    # QuartiCal reads the recipe's MODEL_DATA even when it only applies gains, and a
+    # DATA-only split leaves that column empty, so for QuartiCal every column is split
+    # (DATA, MODEL_DATA, CORRECTED_DATA); CASA applycal needs DATA only
+    split_column = 'all' if plan['mode'] == 'quartical' else 'data'
+    add_step('SPL', f'Split {"all columns" if split_column == "all" else "DATA"} (feed frame) of {input_ms} into {out_ms}',
+             split_call(split_column))
     syscall = apply_syscall(plan, out_ms, runner, containers, use_singularity)
     if target_col != 'CORRECTED_DATA':
         syscall += '\n' + copy_call('CORRECTED_DATA', target_col)

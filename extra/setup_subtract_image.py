@@ -217,8 +217,13 @@ def main():
         step['slurm_config'] = cfg.SLURM_WSCLEAN
         step['pbs_config'] = cfg.PBS_WSCLEAN
         absmem = gen.absmem_helper(step,INFRASTRUCTURE,cfg.WSC_ABSMEM)
-        syscall  = casa_pfx + gen.generate_syscall_casa(casascript=f'{TOOLS}/casa_split_corrected_ms.py {data_ms} {sub_ms} datacolumn=corrected') + '\n'
-        if model != 'ddf':
+        if model == 'ddf':
+            # The DDFacet model is in MODEL_DATA of data_ms, which a CORRECTED_DATA-only split
+            # leaves empty in sub_ms, so every column is split and CORRECTED_DATA copied to DATA
+            syscall  = casa_pfx + gen.generate_syscall_casa(casascript=f'{TOOLS}/casa_split_corrected_ms.py {data_ms} {sub_ms} datacolumn=all') + '\n'
+            syscall += py_pfx + f'python3 {TOOLS}/copy_MS_column.py --fromcol CORRECTED_DATA --tocol DATA {sub_ms}\n'
+        else:
+            syscall  = casa_pfx + gen.generate_syscall_casa(casascript=f'{TOOLS}/casa_split_corrected_ms.py {data_ms} {sub_ms} datacolumn=corrected') + '\n'
             syscall += wsc_pfx + gen.generate_syscall_predict(msname = sub_ms, imgname = outer_prefix, pol = cfg.WSC_POL, chanout = model_nchan, absmem = absmem) + '\n'
         syscall += py_pfx + f'python3 {TOOLS}/sum_MS_columns.py --src MODEL_DATA --dest DATA --subtract {sub_ms}\n'
         if feed_frame:
