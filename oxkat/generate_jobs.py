@@ -524,6 +524,27 @@ def generate_syscall_quartical(yaml,myms,extra_args=''):
 
     return syscall
 
+# Band centre frequencies (Hz), as config.py uses to turn WSC_BASELINE_CUTLENGTH into wavelengths
+BAND_CENTRE_HZ = {'UHF': 816.0e6, 'L': 1284.0e6, 'S0': 2187.0e6, 'S1': 2406.0e6,
+                  'S2': 2625.0e6, 'S3': 2843.0e6, 'S4': 3062.0e6}
+
+def quartical_uv_range(minuvl, maxuvl):
+    """
+    QuartiCal argument selecting baselines, ' input_ms.select_uv_range=[min,max]', or ''
+    when there is no cut. QuartiCal's select_uv_range is in metres (it compares
+    sqrt(u^2+v^2) from the UVW column directly), so the wavelength cuts are converted
+    to metres at the band centre; 0 leaves that side open.
+    """
+    if str(minuvl).strip() == '' and str(maxuvl).strip() == '':
+        return ''
+    if cfg.BAND not in BAND_CENTRE_HZ:
+        print(col('UV Range')+f'WARNING: band {cfg.BAND} has no centre frequency, QuartiCal UV cut not applied')
+        return ''
+    wavelength = 299792458. / BAND_CENTRE_HZ[cfg.BAND]
+    lo = '{:.1f}'.format(float(minuvl) * wavelength) if str(minuvl).strip() != '' else 0
+    hi = '{:.1f}'.format(float(maxuvl) * wavelength) if str(maxuvl).strip() != '' else 0
+    return f' input_ms.select_uv_range=[{lo},{hi}]'
+
 def generate_syscall_tricolour(myms = '',
                           config = '',
                           datacol = 'DATA',
