@@ -28,10 +28,10 @@ APPLY_PARANG = False
 # Solutions below this S/N are flagged
 MINSNR = 5.0
 
-# Baselines used for the solve, in wavelengths ('' = no cut); setups/2GC.py
-# passes the same cut it gives QuartiCal and wsclean
-MINUVL = WSC_MINUVL
-MAXUVL = WSC_MAXUVL
+# Baselines used for the solve, as baseline lengths in metres ('' = no cut);
+# setups/2GC.py passes the same cut it gives QuartiCal and wsclean
+MINUV_M = WSC_MINUV_M
+MAXUV_M = WSC_MAXUV_M
 
 # Per-mode gaincal settings
 MODE_SETTINGS = {
@@ -48,7 +48,7 @@ def str2bool(s):
 
 
 # Read ms=<name>, mode=P|P1|P2|K|A, solve_parang=True|False, parang=True|False,
-# minuvl=<lambda> and maxuvl=<lambda> from the command line, overriding the defaults above
+# minuvm=<metres> and maxuvm=<metres> from the command line, overriding the defaults above
 for item in sys.argv:
     parts = item.split('=', 1)
     if parts[0] == 'ms':
@@ -59,10 +59,10 @@ for item in sys.argv:
         SOLVE_PARANG = str2bool(parts[1])
     if parts[0] == 'parang':
         APPLY_PARANG = str2bool(parts[1])
-    if parts[0] == 'minuvl':
-        MINUVL = parts[1]
-    if parts[0] == 'maxuvl':
-        MAXUVL = parts[1]
+    if parts[0] == 'minuvm':
+        MINUV_M = parts[1]
+    if parts[0] == 'maxuvm':
+        MAXUV_M = parts[1]
 
 
 # Stop early if the requested mode is not one of MODE_SETTINGS
@@ -72,14 +72,14 @@ if CAL_MODE not in MODE_SETTINGS:
 # Pick the gaincal settings for the chosen mode
 settings = MODE_SETTINGS[CAL_MODE]
 
-# Baselines used for the solve
+# Baselines used for the solve, in metres as for the QuartiCal solves
 myuvrange = ''
-if MINUVL != '' and MAXUVL != '':
-    myuvrange = str(MINUVL)+'~'+str(MAXUVL)+'lambda'
-elif MINUVL != '':
-    myuvrange = '>'+str(MINUVL)+'lambda'
-elif MAXUVL != '':
-    myuvrange = '<'+str(MAXUVL)+'lambda'
+if str(MINUV_M) != '' and str(MAXUV_M) != '':
+    myuvrange = str(MINUV_M)+'~'+str(MAXUV_M)+'m'
+elif str(MINUV_M) != '':
+    myuvrange = '>'+str(MINUV_M)+'m'
+elif str(MAXUV_M) != '':
+    myuvrange = '<'+str(MAXUV_M)+'m'
 
 
 # Timestamped output table in GAINTABLES, suffix set by the mode

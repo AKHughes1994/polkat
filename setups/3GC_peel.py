@@ -213,6 +213,7 @@ def main():
                     automask = 5.0,
                     autothreshold = 1.0,
                     minuvl = '',
+                    minuvm = '',
                     nomodel = True,
                     sourcelist = False,
                     mfweight=False,

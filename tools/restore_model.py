@@ -249,9 +249,9 @@ if __name__ == '__main__':
         model_prefix = args[0]
         target_prefix = args[1]
         pol = args[2]
-       
-        # Convolution parameters 
-        cropsize = 51 # Size of convolving kernel in pixels 
+
+        # Convolution parameters
+        cropsize = 51 # Size of convolving kernel in pixels
 
         # Get the array of modelsub images and restoring model images
         modelsub_images = sorted(glob.glob(f'{target_prefix}*image.fits'))

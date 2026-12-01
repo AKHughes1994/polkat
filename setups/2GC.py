@@ -285,11 +285,14 @@ def main():
         field_list = [f for f in field_list if f not in skipped]
         print(gen.col('2GC Cals')+f'CAL_2GC_SKIP_CALS is True -- skipping {n_cals} secondary field/scan(s)')
 
-    # The imaging UV cut and taper are used for the blind/datamask images and self-calibration
+    # The baseline cut (metres) and taper are used for the blind/datamask images and
+    # self-calibration; QuartiCal's select_uv_range and CASA's uvrange take metres
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl = cfg.WSC_MINUVL
     maxuvl = cfg.WSC_MAXUVL
-    print(gen.col('UV Range')+f'UV range used for masking/self-calibration: [{minuvl}, {maxuvl}]')
+    minuvm = cfg.WSC_MINUV_M
+    maxuvm = cfg.WSC_MAXUV_M
+    print(gen.col('UV Range')+'Baselines used for masking/self-calibration: '+gen.uv_range_label(minuvm, maxuvm))
 
     # ------------------------------------------------------------------------------
     # Calibrator (non-target) imaging parameters
@@ -471,6 +474,8 @@ def main():
                     tukeytaper=tukeytaper,
                     minuvl = minuvl,
                     maxuvl = maxuvl,
+                    minuvm = minuvm,
+                    maxuvm = maxuvm,
                     mask = mask,
                     weight=weight_blind,
                     imsize = imsize_blind,
@@ -532,6 +537,8 @@ def main():
                 tukeytaper=tukeytaper,
                 minuvl = minuvl,
                 maxuvl = maxuvl,
+                minuvm = minuvm,
+                maxuvm = maxuvm,
                 nomodel = True,
                 sourcelist = False,
                 automask = automask_dmask,
@@ -605,16 +612,13 @@ def main():
         step['step'] = n
         step['dependency'] = n - 1
         step['id'] = 'C02G2'+code
-        if minuvl != '' or maxuvl != '':
-            min_uv = minuvl if minuvl != '' else '0'
-            max_uv = maxuvl if maxuvl != '' else '0'
         if is_target and USE_CASA:
             # Targets always have a stage 2, so the parang correction is never applied here
             step['comment'] = 'Run CASA phase-only self-calibration (stage 1, P1) on {}'.format(fieldname)
             step['glam_config'] = cfg.GLAM_CASA
             syscall = cfg.CASA_RUNNER + CASA_CONTAINER+' ' if USE_SINGULARITY else ''
             syscall += gen.generate_syscall_casa(casascript=f'{OXKAT}/2GC_casa_selfcal.py ms={myms} mode=P1 '
-                                                            f'solve_parang=False parang=False minuvl={minuvl} maxuvl={maxuvl}')
+                                                            f'solve_parang=False parang=False minuvm={minuvm} maxuvm={maxuvm}')
         else:
             if is_target:
                 step['comment'] = 'Run Quartical delay self-calibration (stage 1) on {}'.format(fieldname)
@@ -633,8 +637,7 @@ def main():
             fi_overrides = freq_int_overrides_stage1 if is_target else freq_int_overrides_cal
             for term, _, new_fi in fi_overrides:
                 extra_args += f' {term}.freq_interval={new_fi}'
-            if minuvl != '' or maxuvl != '':
-                extra_args += f' input_ms.select_uv_range=[{min_uv},{max_uv}]'
+            extra_args += gen.quartical_uv_range(minuvm, maxuvm)
             cal_yaml = cfg.CAL_2GC_FILE if not is_target else cfg.CAL_2GC_YAML_STAGE1
             syscall += gen.generate_syscall_quartical(yaml = cal_yaml,
                     myms = myms,
@@ -673,6 +676,8 @@ def main():
                 tukeytaper = tukeytaper,
                 minuvl = minuvl,
                 maxuvl = maxuvl,
+                minuvm = minuvm,
+                maxuvm = maxuvm,
                 weight = weight_inter,
                 imsize = imsize_inter,
                 maxchan = maxchan_inter,
@@ -726,6 +731,8 @@ def main():
                     tukeytaper=tukeytaper,
                     minuvl = minuvl,
                     maxuvl = maxuvl,
+                    minuvm = minuvm,
+                    maxuvm = maxuvm,
                     nomodel=True,
                     sourcelist = False,
                     qu_automask_scale = 1.0,
@@ -842,8 +849,7 @@ def main():
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
                 for term, _, new_fi in freq_int_overrides_stage2:
                     extra_args += f' {term}.freq_interval={new_fi}'
-                if minuvl != '' or maxuvl != '':
-                    extra_args += f' input_ms.select_uv_range=[{min_uv},{max_uv}]'
+                extra_args += gen.quartical_uv_range(minuvm, maxuvm)
                 syscall += gen.generate_syscall_quartical(yaml = CAL_DDECAL_YAML,
                         myms = stage2_ms,
                         extra_args = extra_args)
@@ -893,7 +899,7 @@ def main():
                     syscall = cfg.CASA_RUNNER + CASA_CONTAINER+' ' if USE_SINGULARITY else ''
                     syscall += gen.generate_syscall_casa(casascript=f'{OXKAT}/2GC_casa_selfcal.py ms={stage2_ms} mode=P2 '
                                                                     f'solve_parang=False parang={not cfg.CAL_1GC_APPLYPARANG} '
-                                                                    f'minuvl={minuvl} maxuvl={maxuvl}')
+                                                                    f'minuvm={minuvm} maxuvm={maxuvm}')
                 else:
                     step['comment'] = 'Run Quartical phase-only self-calibration (stage 2) on {}'.format(fieldname)
                     step['glam_config'] = cfg.GLAM_COREHEAVY
@@ -907,8 +913,7 @@ def main():
                         extra_args += f' solver.reference_antenna={ref_ant_arg}'
                     for term, _, new_fi in freq_int_overrides_stage2:
                         extra_args += f' {term}.freq_interval={new_fi}'
-                    if minuvl != '' or maxuvl != '':
-                        extra_args += f' input_ms.select_uv_range=[{min_uv},{max_uv}]'
+                    extra_args += gen.quartical_uv_range(minuvm, maxuvm)
                     syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
                             myms = stage2_ms,
                             extra_args = extra_args)
@@ -949,6 +954,8 @@ def main():
                 tukeytaper=tukeytaper,
                 minuvl = minuvl,
                 maxuvl = maxuvl,
+                minuvm = minuvm,
+                maxuvm = maxuvm,
                 weight = weight_pcal,
                 imsize = imsize_pcal,
                 maxchan = maxchan_pcal,
@@ -1013,6 +1020,8 @@ def main():
                     tukeytaper = False,
                     minuvl = '0',
                     maxuvl = '',
+                    minuvm = '',
+                    maxuvm = '',
                     weight = weight_pcal,
                     imsize = imsize_pcal,
                     maxchan = maxchan_pcal,
@@ -1075,6 +1084,8 @@ def main():
                     tukeytaper = False,
                     minuvl = '0',
                     maxuvl = '',
+                    minuvm = '',
+                    maxuvm = '',
                     weight = weight_pcal,
                     imsize = imsize_pcal,
                     maxchan = maxchan_pcal,

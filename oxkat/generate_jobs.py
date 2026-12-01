@@ -591,6 +591,33 @@ def generate_syscall_quartical(yaml,myms,extra_args=''):
 
     return syscall
 
+def quartical_uv_range(minuvm = cfg.WSC_MINUV_M, maxuvm = cfg.WSC_MAXUV_M):
+    """
+    QuartiCal argument selecting baselines by length, ' input_ms.select_uv_range=[min,max]',
+    or '' when there is no cut. QuartiCal's select_uv_range is in metres (it compares
+    sqrt(u^2+v^2) from the UVW column directly), so only the metre cuts are used here;
+    0 leaves that side open.
+    """
+    if str(minuvm).strip() == '' and str(maxuvm).strip() == '':
+        return ''
+    lo = minuvm if str(minuvm).strip() != '' else 0
+    hi = maxuvm if str(maxuvm).strip() != '' else 0
+    return f' input_ms.select_uv_range=[{lo},{hi}]'
+
+def uv_range_label(minuvm = cfg.WSC_MINUV_M, maxuvm = cfg.WSC_MAXUV_M):
+    """
+    Human-readable metre baseline cut for setup printouts. Notes when the
+    wavelength cuts (WSC_MINUVL / WSC_MAXUVL) are also set, since those reach
+    wsclean only and never the calibration solves.
+    """
+    lo = f'{minuvm} m' if str(minuvm).strip() != '' else 'none'
+    hi = f'{maxuvm} m' if str(maxuvm).strip() != '' else 'none'
+    label = f'min {lo}, max {hi} (baseline length)'
+    if str(cfg.WSC_MINUVL).strip() != '' or str(cfg.WSC_MAXUVL).strip() != '':
+        label += (f'; WSC_MINUVL/WSC_MAXUVL = [{cfg.WSC_MINUVL}, {cfg.WSC_MAXUVL}] lambda '
+                  'also applied to wsclean only, not to the solves')
+    return label
+
 def generate_syscall_tricolour(myms = '',
                           config = '',
                           datacol = 'DATA',
@@ -667,6 +694,8 @@ def generate_syscall_wsclean(mslist,
                           endchan = cfg.WSC_ENDCHAN,
                           minuvl = cfg.WSC_MINUVL,
                           maxuvl = cfg.WSC_MAXUVL,
+                          minuvm = cfg.WSC_MINUV_M,
+                          maxuvm = cfg.WSC_MAXUV_M,
                           even = cfg.WSC_EVEN,
                           odd = cfg.WSC_ODD,
                           chanout = cfg.WSC_PCAL_CHANNELSOUT,
@@ -769,6 +798,10 @@ def generate_syscall_wsclean(mslist,
         syscall += '-minuv-l '+str(minuvl)+' '
     if maxuvl != '':
         syscall += '-maxuv-l '+str(maxuvl)+' '
+    if minuvm != '':
+        syscall += '-minuvw-m '+str(minuvm)+' '
+    if maxuvm != '':
+        syscall += '-maxuvw-m '+str(maxuvm)+' '
     if even:
         syscall += '-even-timesteps '
     if odd:
