@@ -1396,18 +1396,18 @@ def extract_polarization_properties(src_name, src_im_identifier, src_im_suffix, 
     if n_chan_skipped:
         msg(f'WARNING: {n_chan_skipped} channel(s) left out because a Stokes image is missing')
 
-    # Exposure centre (MJD) and span (s) per prefix. Time-resolved: each
-    # header DATE-OBS plus half the median step, spanning first to last prefix.
-    # Single epoch: from the MS, else (in the loop) DATE-OBS with a 15 min span.
+    # Exposure centre (MJD) and exposure time (s) of each image. Time-resolved:
+    # DATE-OBS is each interval's start and the median step between adjacent
+    # prefixes is the exposure time of one image, so each centre is its
+    # DATE-OBS plus half the step and each dt is the step. Single epoch: from
+    # the MS, else (in the loop) DATE-OBS with a 15 min exposure.
     if n_epochs > 1:
         hdr_mjd = np.array([_iso_to_mjd(imhead(stokes_scan['mfs'][p]['I'], mode='get', hdkey='DATE-OBS')
                                         .replace('/', '-', 2).replace('/', 'T')) for p in prefix_arr])
         step_s = float(np.median(np.diff(hdr_mjd))) * 86400.0
-        # DATE-OBS is each interval's start, so the last interval adds one step
-        span_s = float(hdr_mjd[-1] - hdr_mjd[0]) * 86400.0 + step_s
-        timing = [(mjd + step_s / 2.0 / 86400.0, span_s) for mjd in hdr_mjd]
+        timing = [(mjd + step_s / 2.0 / 86400.0, step_s) for mjd in hdr_mjd]
         msg(f'  [timing] time-resolved ({n_epochs} prefixes): '
-            f'median step = {step_s:.1f} s, total span = {span_s:.1f} s')
+            f'step = exposure per image = {step_s:.1f} s')
     else:
         timing = [ms_timing(src_name)]
 

@@ -161,7 +161,7 @@ def main():
         tukeytaper = cfg.WSC_TUKEYTAPER
         minuvl = cfg.WSC_MINUVL
         maxuvl = cfg.WSC_MAXUVL
-        print(gen.col('UV Range')+f'Restricted UV range will be used for masking/self-calibration: [{minuvl}, {maxuvl}]')   
+        print(gen.col('UV Range')+f'Restricted UV range will be used for masking/self-calibration: [{minuvl}, {maxuvl}] lambda')
 
     # ------------------------------------------------------------------------------
     #
@@ -425,10 +425,7 @@ def main():
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
                 for term, _, new_fi in freq_int_overrides_stage1:
                     extra_args += f' {term}.freq_interval={new_fi}'
-                if maxuvl != '' or minuvl != '':
-                    minuv_val = minuvl if minuvl != '' else '0'
-                    maxuv_val = maxuvl if maxuvl != '' else '0'
-                    extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                extra_args += gen.quartical_uv_range(minuvl, maxuvl)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE1,
                         myms = myms,
                         extra_args = extra_args)
@@ -572,8 +569,7 @@ def main():
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
                 for term, _, new_fi in freq_int_overrides_stage2:
                     extra_args += f' {term}.freq_interval={new_fi}'
-                if maxuvl != '' or minuvl != '':
-                    extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                extra_args += gen.quartical_uv_range(minuvl, maxuvl)
                 syscall += gen.generate_syscall_quartical(yaml = CAL_DDECAL_YAML,
                         myms = stage2_ms,
                         extra_args = extra_args)
@@ -630,8 +626,7 @@ def main():
                     if not cfg.CAL_1GC_APPLYPARANG:
                         # Last solve: derotate CORRECTED_DATA back to the sky frame.
                         extra_args += ' output.apply_p_jones_inv=true'
-                    if maxuvl != '' or minuvl != '':
-                        extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                    extra_args += gen.quartical_uv_range(minuvl, maxuvl)
                     syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
                             myms = stage2_ms,
                             extra_args = extra_args)
@@ -646,8 +641,7 @@ def main():
                 fallback_extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
                 if DO_DD_SELFCAL:
                     fallback_extra_args += f' input_model.recipe={dd_recipe} output.subtract_directions={dd_subtract}'
-                if maxuvl != '' or minuvl != '':
-                    fallback_extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
+                fallback_extra_args += gen.quartical_uv_range(minuvl, maxuvl)
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
                     gen.generate_syscall_quartical(yaml=fallback_yaml, myms=stage2_ms, extra_args=fallback_extra_args)
 

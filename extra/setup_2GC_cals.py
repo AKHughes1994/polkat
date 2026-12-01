@@ -375,8 +375,7 @@ def main():
             extra_args += f' {term}.freq_interval={new_fi}'
         if not cfg.CAL_1GC_APPLYPARANG:
             extra_args += ' output.apply_p_jones_inv=true'
-        if minuvl != '':
-            extra_args += f' input_ms.select_uv_range=[{minuvl},0]'
+        extra_args += gen.quartical_uv_range(minuvl, '')
         syscall += gen.generate_syscall_quartical(
             yaml       = cfg.CAL_2GC_FILE,
             myms       = calms,
@@ -393,8 +392,7 @@ def main():
                 fallback_extra += f' solver.reference_antenna={ref_ant_arg}'
             for term, _, new_fi in freq_int_overrides:
                 fallback_extra += f' {term}.freq_interval={new_fi}'
-            if minuvl != '':
-                fallback_extra += f' input_ms.select_uv_range=[{minuvl},0]'
+            fallback_extra += gen.quartical_uv_range(minuvl, '')
             fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
                 gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_FILE, myms=calms, extra_args=fallback_extra)
 
