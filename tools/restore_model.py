@@ -23,6 +23,12 @@ import os.path as o
 sys.path.append(o.abspath(o.join(o.dirname(sys.modules[__name__].__file__), "..")))
 from oxkat import config as cfg
 
+# Restoring-kernel size: the larger of KERNEL_MIN_SIZE pixels and
+# KERNEL_BMAJ_FACTOR x BMAJ (in pixels), rounded up to an odd integer so the
+# Gaussian peak sits on the central pixel
+KERNEL_MIN_SIZE    = 51
+KERNEL_BMAJ_FACTOR = 4.0
+
 def msg(txt):
     stamp = time.strftime(' %Y-%m-%d %H:%M:%S | ')
     print(stamp+txt)
@@ -157,6 +163,14 @@ def get_header(fitsfile):
     return bmaj, bmin, bpa, pixscale
 
 
+def kernel_size(bmaj, pixscale):
+    """Odd kernel width in pixels: max(KERNEL_MIN_SIZE, KERNEL_BMAJ_FACTOR * BMAJ/pixel)."""
+    size = int(numpy.ceil(KERNEL_BMAJ_FACTOR * bmaj / abs(pixscale)))
+    if size % 2 == 0:
+        size += 1
+    return max(KERNEL_MIN_SIZE, size)
+
+
 def beam_header(fitsfile,bmaj,bmin,bpa):
         outhdu = fits.open(fitsfile,mode='update')
         outhdr = outhdu[0].header
@@ -179,6 +193,7 @@ def restore_fits(modelsub_image, model_data, psf):
         xstd = bmaj / (2.3548 * pixscale)
         ystd = bmin / (2.3548 * pixscale)
         theta = deg2rad(bpa - 90.0)
+        cropsize = kernel_size(bmaj, pixscale)
         restoring = Gaussian2DKernel(x_stddev = xstd, y_stddev = ystd, theta=theta, x_size=cropsize, y_size=cropsize, mode='center')
         restoring_beam_image = restoring.array
         restoring_beam_image = restoring_beam_image / numpy.max(restoring_beam_image)
@@ -192,9 +207,9 @@ def restore_fits(modelsub_image, model_data, psf):
 
         # Flush restored FITS file and fix the header
         flush_fits(restored_data, restored_image)
-        msg('Restoring complete: ' + restored_image.split(cfg.INTERVALS + '/')[-1] + '\n')
+        msg('Restoring complete: ' + restored_image.split(cfg.INTERVALS + '/')[-1] + f' (BMAJ {bmaj*3600.0:.2f} arcsec, kernel {cropsize} px)\n')
 
-def process_one(modelsub_image, model_images, truncate_model, modelsub_shape, cropsize, target_prefix):
+def process_one(modelsub_image, model_images, truncate_model, modelsub_shape, target_prefix):
     """Worker: restore a single modelsub image. Returns a status string."""
     suffix    = '-'.join(modelsub_image.split(target_prefix + '-t')[-1].split('-')[1:]).replace('image.fits', 'model.fits')
     psf_image = modelsub_image[:]
@@ -243,15 +258,12 @@ if __name__ == '__main__':
         args = [a for a in sys.argv[1:] if not a.startswith('--')]
 
         if len(args) != 3:
-                print('Incorrect number of inputs should just be (in order) model prefix, target image prefix, stokes parameters (I or IQUV)')
-                sys.exit()
+                msg('ERROR: Incorrect number of inputs should just be (in order) model prefix, target image prefix, stokes parameters (I or IQUV)')
+                sys.exit(1)
 
         model_prefix = args[0]
         target_prefix = args[1]
         pol = args[2]
-       
-        # Convolution parameters 
-        cropsize = 51 # Size of convolving kernel in pixels 
 
         # Get the array of modelsub images and restoring model images
         # Plin/Ptot images are derived from the restored Q/U/V images at the very end
@@ -269,17 +281,25 @@ if __name__ == '__main__':
     
         # Check that images are square
         if model_shape[0] != model_shape[1] or modelsub_shape[0] != modelsub_shape[1]: 
-            sys.exit('ERROR: Both model and snapshot images must be square')
+            msg('ERROR: Both model and snapshot images must be square')
+            sys.exit(1)
 
         if model_shape != modelsub_shape:
             truncate_model = True
+
+        # Report the restoring-kernel rule and the BMAJ at which it grows past the minimum
+        pixscale_arcsec = abs(fits.getheader(modelsub_images[0]).get('CDELT2')) * 3600.0
+        bmaj_threshold  = KERNEL_MIN_SIZE * pixscale_arcsec / KERNEL_BMAJ_FACTOR
+        msg(f'Restoring kernel   : max({KERNEL_MIN_SIZE} px, {KERNEL_BMAJ_FACTOR:g} x BMAJ), rounded up to odd, set per PSF')
+        msg(f'Pixel scale        : {pixscale_arcsec:.3f} arcsec/px')
+        msg(f'Kernel size        : {KERNEL_MIN_SIZE} px if BMAJ <= {bmaj_threshold:.2f} arcsec, otherwise {KERNEL_BMAJ_FACTOR:g} x BMAJ')
 
         # Parallelise restoration across modelsub images
         max_workers = compute_max_workers(modelsub_images)
 
         with ProcessPoolExecutor(max_workers=max_workers) as pool:
             futures = {
-                pool.submit(process_one, im, model_images, truncate_model, modelsub_shape, cropsize, target_prefix): im
+                pool.submit(process_one, im, model_images, truncate_model, modelsub_shape, target_prefix): im
                 for im in modelsub_images
             }
             for future in as_completed(futures):

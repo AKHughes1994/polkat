@@ -1076,6 +1076,8 @@ def generate_syscall_ddfacet(mspattern,
                           chunkhours = cfg.DDF_CHUNKHOURS,
                           datasort = cfg.DDF_DATASORT,
                           predictcolname = cfg.DDF_PREDICTCOLNAME,
+                          outputmode = 'Clean',
+                          predictmasksquare = '',
                           initdicomodel = cfg.DDF_INITDICOMODEL,
                           outputalso = cfg.DDF_OUTPUTALSO,
                           outputimages = cfg.DDF_OUTPUTIMAGES,
@@ -1120,14 +1122,33 @@ def generate_syscall_ddfacet(mspattern,
                           hogbom_polyfitorder = cfg.DDF_HOGBOM_POLYFITORDER,
                           mask = cfg.DDF_MASK,
                           masksigma = cfg.DDF_MASKSIGMA,
-                          conservememory = cfg.DDF_CONSERVEMEMORY):
-
+                          conservememory = cfg.DDF_CONSERVEMEMORY,
+                          polmode = cfg.DDF_POLMODE,
+                          catnodes = '',
+                          applypjones = False,
+                          feedangle = cfg.DDF_FEEDANGLE,
+                          fliphands = cfg.DDF_FLIPHANDS,
+                          affinity = cfg.DDF_AFFINITY,
+                          cachewisdom = cfg.DDF_CACHEWISDOM,
+                          weightmode = cfg.DDF_WEIGHTMODE,
+                          mfsweight = cfg.DDF_MFSWEIGHT,
+                          uvrangekm = cfg.DDF_UVRANGEKM,
+                          griddecorr = cfg.DDF_GRIDDECORR,
+                          degriddecorr = cfg.DDF_DEGRIDDECORR,
+                          randomseed = cfg.DDF_RANDOMSEED):
+    # applypjones: data are feed frame; DDFacet applies the parallactic rotation
+    # (plus feedangle) through the FITS beam machinery. With no beam cube set,
+    # a UNITY beam is used so only the rotation is applied (needs DDFacet's
+    # fits-beam-support extra, i.e. meqtrees-cattery, in the container).
     syscall = 'DDF.py '
     # [Data]
     syscall += '--Data-MS '+mspattern+'//'+ddid+'//'+field+' '
     syscall += '--Data-ColName '+colname+' '
     syscall += '--Data-ChunkHours '+str(chunkhours)+' '
     syscall += '--Data-Sort '+str(datasort)+' '
+    # [Selection]
+    if uvrangekm != '':
+        syscall += '--Selection-UVRangeKm '+str(uvrangekm).replace(' ','')+' '
     # [Predict]
     if predictcolname:
         syscall += '--Predict-ColName '+predictcolname+' '
@@ -1135,7 +1156,10 @@ def generate_syscall_ddfacet(mspattern,
         syscall += '--Predict-InitDicoModel '+initdicomodel+' '
     # [Output]
     syscall += '--Output-Name '+imgname+' '
-    syscall += '--Output-Mode Clean '
+    syscall += '--Output-Mode '+str(outputmode)+' '
+    if predictmasksquare != '':
+        # [MaskOutside, NpixInside]; MaskOutside = 0 zeroes the model inside the central square
+        syscall += '--Predict-MaskSquare '+str(predictmasksquare).replace(' ','')+' '
     syscall += '--Output-Also '+outputalso+' '
     syscall += '--Output-Images '+outputimages+' '
     if outputcubes != '':
@@ -1143,40 +1167,57 @@ def generate_syscall_ddfacet(mspattern,
     # [Image]
     syscall += '--Image-NPix '+str(npix)+' '
     syscall += '--Image-Cell '+str(cell)+' '
+    # [RIME]
+    syscall += '--RIME-PolMode '+str(polmode)+' '
     # [Facets]
+    if catnodes != '':
+        syscall += '--Facets-CatNodes '+catnodes+' '
     syscall += '--Facets-DiamMax '+str(diammax)+' '
     syscall += '--Facets-DiamMin '+str(diammin)+' '
     syscall += '--Facets-NFacets '+str(nfacets)+' '
     syscall += '--Facets-PSFOversize '+str(psfoversize)+' '
     syscall += '--Facets-Padding '+str(padding)+' '
     # [Weight]
-    syscall += '--Weight-Mode Briggs '
-    syscall += '--Weight-Robust '+str(robust)+' '
+    syscall += '--Weight-Mode '+str(weightmode)+' '
+    if str(weightmode).lower() == 'briggs':
+        syscall += '--Weight-Robust '+str(robust)+' '
+    syscall += '--Weight-MFS '+str(int(mfsweight))+' '
     # [CF]
     # syscall += '--CF-wmax 0 '
     # syscall += '--CF-Nw 100 '
     # [Comp]
-    syscall += '--Comp-GridDecorr 0.01 '
-    syscall += '--Comp-DegridDecorr 0.01 '
+    syscall += '--Comp-GridDecorr '+str(griddecorr)+' '
+    syscall += '--Comp-DegridDecorr '+str(degriddecorr)+' '
     syscall += '--Comp-Sparsification '+str(sparsification)+' '
+    if str(sparsification).strip() not in ('', '0') and randomseed is not None:
+        syscall += '--Misc-RandomSeed '+str(randomseed)+' '
     # [Parallel]
     syscall += '--Parallel-NCPU '+str(ncpu)+' '
-    # [Cache]    
+    if affinity != '':
+        syscall += '--Parallel-Affinity '+str(affinity)+' '
+    # [Cache]
     syscall += '--Cache-Reset '+str(cachereset)+' '
     syscall += '--Cache-Dir '+str(cachedir)+' '
     syscall += '--Cache-HMP '+str(cachehmp)+' '
+    syscall += '--Cache-DirWisdomFFTW '+(cachewisdom if cachewisdom != '' else str(cachedir).rstrip('/')+'/fftw_wisdom')+' '
     # [Beam]
-    if beam == '':
+    if beam == '' and not applypjones:
         syscall += '--Beam-Model None '
     else:
         syscall += '--Beam-Model FITS '
-        syscall += "--Beam-FITSFile \'"+str(beam)+"\' "
+        if beam == '':
+            syscall += '--Beam-FITSFile UNITY '
+        else:
+            syscall += "--Beam-FITSFile \'"+str(beam)+"\' "
+            syscall += '--Beam-CenterNorm '+str(beamcentrenorm)+' '
+            syscall += '--Beam-FITSFeedSwap '+str(feedswap)+' '
+            syscall += '--Beam-Smooth '+str(beamsmooth)+' '
         syscall += '--Beam-NBand '+str(beamnband)+' '
         syscall += '--Beam-DtBeamMin '+str(dtbeammin)+' '
         syscall += '--Beam-FITSParAngleIncDeg '+str(fitsparangleincdeg)+' '
-        syscall += '--Beam-CenterNorm '+str(beamcentrenorm)+' '
-        syscall += '--Beam-FITSFeedSwap '+str(feedswap)+' '
-        syscall += '--Beam-Smooth '+str(beamsmooth)+' '
+        syscall += '--Beam-ApplyPJones '+('1' if applypjones else '0')+' '
+        syscall += '--Beam-FeedAngle '+str(feedangle)+' '
+        syscall += '--Beam-FlipVisibilityHands '+str(int(fliphands))+' '
     # [Freq]
     syscall += '--Freq-NBand '+str(nband)+' '
     syscall += '--Freq-NDegridBand '+str(ndegridband)+' '
@@ -1204,7 +1245,7 @@ def generate_syscall_ddfacet(mspattern,
         syscall += '--Hogbom-PolyFitOrder '+str(hogbom_polyfitorder)+' '
     # [Mask]
     if mask.lower() == 'fits':
-        mymask = sorted(glob.glob('*mask.fits')[0])
+        mymask = sorted(glob.glob('*mask.fits'))[0]
         syscall += '--Mask-Auto 0 '
         syscall += '--Mask-External '+mymask+' '
     elif mask.lower() == 'auto':
@@ -1217,6 +1258,7 @@ def generate_syscall_ddfacet(mspattern,
     syscall += '--Misc-ConserveMemory '+str(conservememory)+' '
     syscall += '--Log-Memory 1 '
     syscall += '--Log-Boring 1 '
+    syscall += '--Debug-Pdb never '
 
     return syscall
 
@@ -1247,7 +1289,12 @@ def generate_syscall_killms(myms,
                         dt = cfg.KMS_DT,
                         nchansols = cfg.KMS_NCHANSOLS,
                         niterkf = cfg.KMS_NITERKF,
-                        covq = cfg.KMS_COVQ):
+                        covq = cfg.KMS_COVQ,
+                        polmode = cfg.KMS_POLMODE,
+                        applypjones = False,
+                        feedangle = cfg.KMS_FEEDANGLE,
+                        fliphands = cfg.KMS_FLIPHANDS):
+    # applypjones: as for generate_syscall_ddfacet, UNITY beam when no cube is set
 
     # Generate system call to run killMS
 
@@ -1258,17 +1305,23 @@ def generate_syscall_killms(myms,
     syscall+= '--InCol '+incol+' '
     syscall+= '--OutCol '+outcol+' '
     # [Beam]
-    if beam == '':
+    if beam == '' and not applypjones:
         syscall+= '--BeamModel None '
     else:
         syscall+= '--BeamModel FITS '
-        syscall+= '--BeamAt '+beamat+' '
+        if beam == '':
+            syscall+= '--FITSFile UNITY '
+        else:
+            syscall+= '--BeamAt '+beamat+' '
+            syscall+= '--CenterNorm '+str(centrenorm)+' '
+            syscall+= '--NChanBeamPerMS '+str(nchanbeamperms)+' '
+            syscall+= "--FITSFile \'"+str(beam)+"\' "
+            syscall+= '--FITSFeedSwap '+str(fitsfeedswap)+' '
         syscall+= '--DtBeamMin '+str(dtbeammin)+' '
-        syscall+= '--CenterNorm '+str(centrenorm)+' '
-        syscall+= '--NChanBeamPerMS '+str(nchanbeamperms)+' '
-        syscall+= "--FITSFile \'"+str(beam)+"\' "
         syscall+= '--FITSParAngleIncDeg '+str(fitsparangleincdeg)+' '
-        syscall+= '--FITSFeedSwap '+str(fitsfeedswap)+' '
+        syscall+= '--ApplyPJones '+('1' if applypjones else '0')+' '
+        syscall+= '--FeedAngle '+str(feedangle)+' '
+        syscall+= '--FlipVisibilityHands '+str(int(fliphands))+' '
     # [ImageSkyModel]
     syscall+= '--BaseImageName '+baseimg+' '
     if dicomodel != '':
@@ -1284,12 +1337,12 @@ def generate_syscall_killms(myms,
     # [Actions]
     syscall+= '--NCPU '+str(ncpu)+' '
     syscall+= '--DoBar '+str(dobar)+' '
-#    syscall+= '--DebugPdb '+str(debugpdb)+' '
+    syscall+= '--DebugPdb '+str(debugpdb)+' '
     # [Solutions]
     syscall+= '--OutSolsName '+outsols+' '
     # [Solvers]
     syscall+= '--SolverType '+solvertype+' '
-    syscall+= '--PolMode Scalar '
+    syscall+= '--PolMode '+str(polmode)+' '
     syscall+= '--dt '+str(dt)+' '
     syscall+= '--NChanSols '+str(nchansols)+' '
     # [KAFCA]
@@ -1303,7 +1356,8 @@ def generate_syscall_pybdsf(fitsfile,
                         thresh_pix = cfg.PYBDSF_THRESH_PIX,
                         thresh_isl = cfg.PYBDSF_THRESH_ISL,
                         catalogtype = cfg.PYBDSF_CATALOGTYPE,
-                        catalogformat = cfg.PYBDSF_CATALOGFORMAT):
+                        catalogformat = cfg.PYBDSF_CATALOGFORMAT,
+                        python = 'python3'):
 
     if catalogtype == 'srl':
         opfile = fitsfile+'.srl'
@@ -1313,7 +1367,7 @@ def generate_syscall_pybdsf(fitsfile,
     if catalogformat == 'fits':
         opfile += '.fits'
 
-    syscall = "python3 -c '"
+    syscall = python+" -c '"
     syscall += "import bdsf; "
     syscall += "img = bdsf.process_image(\""+fitsfile+"\","
     syscall += "thresh_pix="+str(thresh_pix)+","

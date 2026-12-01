@@ -12,7 +12,7 @@
 # non-zero instead.
 #
 # Usage:
-#   python check_and_fix_parang_selfcal.py <log_outdir> <myms> <fallback_qc_command> [--parangmodel]
+#   python check_and_fix_parang_selfcal.py <log_outdir> <myms> <fallback_qc_command> [--parangmodel] [--stage=NAME]
 #
 #   log_outdir          - Directory containing QuartiCal log output
 #   myms                - Target MS path (used for split and applycal)
@@ -44,12 +44,16 @@ def msg(txt):
 # -----------------------------------------------------------------------
 
 parangmodel = '--parangmodel' in sys.argv
-positional = [a for a in sys.argv[1:] if a != '--parangmodel']
+stage = '2GC'
+for a in sys.argv[1:]:
+    if a.startswith('--stage='):
+        stage = a.split('=', 1)[1]
+positional = [a for a in sys.argv[1:] if a != '--parangmodel' and not a.startswith('--stage=')]
 
 if len(positional) != 3:
     sys.exit(
         'Usage: python check_and_fix_parang_selfcal.py '
-        '<log_outdir> <myms> <fallback_qc_command> [--parangmodel]'
+        '<log_outdir> <myms> <fallback_qc_command> [--parangmodel] [--stage=NAME]'
     )
 
 log_outdir        = positional[0]
@@ -101,10 +105,18 @@ if solve_succeeded:
 msg('SUCCESS MARKER NOT FOUND — solve likely failed.')
 
 if parangmodel:
-    msg('ERROR: The deterministic parallactic angle solve failed — a known '
-        'CASA ephemeris quirk sneaking into QuartiCal is the usual culprit. '
-        'Set CAL_1GC_APPLYPARANG = True or CAL_2GC_PARANGMODEL = False in '
-        'config.py, then re-run 2GC.')
+    if stage == '2GC':
+        msg('ERROR: The deterministic parallactic angle solve failed — a known '
+            'CASA ephemeris quirk sneaking into QuartiCal is the usual culprit. '
+            'Set CAL_1GC_APPLYPARANG = True or CAL_2GC_PARANGMODEL = False in '
+            'config.py, then re-run 2GC.')
+    else:
+        msg(f'ERROR: The {stage} QuartiCal solve with parallactic angle rotation '
+            '(apply_p_jones / apply_p_jones_inv) failed. A known CASA ephemeris quirk '
+            'sneaking into QuartiCal is the usual culprit. The model is sky frame, so '
+            'there is no feed-frame fallback. Check the QuartiCal log in '
+            f'{log_outdir}; to run {stage} in the sky frame instead, set '
+            'CAL_1GC_APPLYPARANG = True and re-run from 1GC.')
     sys.exit(1)
 
 msg('Re-running QuartiCal without parallactic angle correction...')

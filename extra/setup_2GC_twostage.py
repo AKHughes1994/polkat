@@ -17,12 +17,6 @@ from oxkat import config as cfg
 
 SET_REFANT       = True
 ADAPTIVE_CHANNELS = True
-DO_DD_SELFCAL    = False
-
-# Path to the QuartiCal YAML for direction-dependent selfcal (used when
-# DO_DD_SELFCAL=True). Should define G+dE (or equivalent DD) terms --
-# distinct from CAL_2GC_YAML_STAGE2.
-CAL_DDECAL_YAML = cfg.DATA + '/quartical/2GC_complex_2dir.yaml'
 
 # Never True when CAL_1GC_APPLYPARANG is True — 1GC already puts CORRECTED_DATA
 # in the sky frame, so re-applying parang here would double-correct it.
@@ -69,21 +63,13 @@ def main():
     print(gen.col()+'2GC (TRICOLOR flagging, imaging & DI phase self-calibration) setup')
     gen.print_spacer()
 
-    # QuartiCal YAML(s) this run depends on must exist before any job is generated.
-    # Stage 1 always uses CAL_2GC_YAML_STAGE1; stage 2 uses the DD-selfcal YAML when
-    # DO_DD_SELFCAL is set, otherwise CAL_2GC_YAML_STAGE2 -- only ever one of
-    # the two, mirroring the branch each is actually used in below.
+    # The QuartiCal YAMLs for both stages must exist before any job is generated
     if USE_CASA:
-        if DO_DD_SELFCAL:
-            sys.exit(gen.col('Self-calibration')+'DO_DD_SELFCAL requires QuartiCal, but CAL_2GC_USE_CASA is True')
         print(gen.col('Self-calibration')+f'CASA (solve parang={CASA_SOLVE_PARANG}; stage 1: phase P1, apply parang={CASA_APPLY_PARANG_STAGE1}; stage 2: phase P2, apply parang={CASA_APPLY_PARANG_STAGE2})')
     else:
         if not o.isfile(cfg.CAL_2GC_YAML_STAGE1):
             sys.exit(gen.col('QuartiCal YAML')+f'CAL_2GC_YAML_STAGE1 is set to {cfg.CAL_2GC_YAML_STAGE1}, which does not exist')
-        if DO_DD_SELFCAL:
-            if not o.isfile(CAL_DDECAL_YAML):
-                sys.exit(gen.col('QuartiCal YAML')+f'DO_DD_SELFCAL is True but {CAL_DDECAL_YAML} does not exist')
-        elif not o.isfile(cfg.CAL_2GC_YAML_STAGE2):
+        if not o.isfile(cfg.CAL_2GC_YAML_STAGE2):
             sys.exit(gen.col('QuartiCal YAML')+f'CAL_2GC_YAML_STAGE2 is set to {cfg.CAL_2GC_YAML_STAGE2}, which does not exist')
 
     # ------------------------------------------------------------------------------
@@ -167,14 +153,11 @@ def main():
     freq_int_overrides_stage1 = []
     freq_int_overrides_stage2 = []
     if ADAPTIVE_CHANNELS and not USE_CASA:
-        # Stage 2 YAML depends on whether DD selfcal is active
-        stage2_yaml = CAL_DDECAL_YAML if DO_DD_SELFCAL else cfg.CAL_2GC_YAML_STAGE2
         ratio1, freq_int_overrides_stage1, zeros1, ok1 = get_adaptive_freq_intervals(cfg.CAL_2GC_YAML_STAGE1, cfg.WSC_DMASK_CHANNELSOUT)
-        ratio2, freq_int_overrides_stage2, zeros2, ok2 = get_adaptive_freq_intervals(stage2_yaml,       cfg.WSC_DMASK_CHANNELSOUT)
-        s2_label = 'Adaptive Chan (S2-DD)' if DO_DD_SELFCAL else 'Adaptive Chan (S2)'
+        ratio2, freq_int_overrides_stage2, zeros2, ok2 = get_adaptive_freq_intervals(cfg.CAL_2GC_YAML_STAGE2, cfg.WSC_DMASK_CHANNELSOUT)
         for label, yaml_name, ratio, overrides, zeros, ok in [
                 ('Adaptive Chan (S1)', o.basename(cfg.CAL_2GC_YAML_STAGE1), ratio1, freq_int_overrides_stage1, zeros1, ok1),
-                (s2_label,            o.basename(stage2_yaml),       ratio2, freq_int_overrides_stage2, zeros2, ok2)]:
+                ('Adaptive Chan (S2)', o.basename(cfg.CAL_2GC_YAML_STAGE2), ratio2, freq_int_overrides_stage2, zeros2, ok2)]:
             parts = []
             parts += [f'{t}: 0 (all channels)'   for t in zeros]
             parts += [f'{t}: {old}→{new}'         for t, old, new in overrides]
@@ -501,149 +484,70 @@ def main():
                 steps.append(step)
                 n += 1
 
-            if DO_DD_SELFCAL:
+            step = {}
+            step['step'] = n
+            step['comment'] = 'Run wsclean-predict on intermask model for source {}'.format(targetname)
+            step['dependency'] = n - 1
+            step['id'] = 'PRCMI'+code
+            step['slurm_config'] = cfg.SLURM_PREDICT
+            step['pbs_config'] = cfg.PBS_WSCLEAN
+            absmem = gen.absmem_helper(step,INFRASTRUCTURE,cfg.WSC_ABSMEM)
+            prefix = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
+            syscall = prefix + 'python3 '+TOOLS+'/fix_nan_models.py ' + inter_img_prefix + '\n\n'
+            if cfg.MOD_MODEL_SELFCAL and cfg.WSC_POL != 'I':
+                spatial_arg = target_mod_region if target_mod_region is not None else mask
+                syscall += prefix + (f'python3 {TOOLS}/mod_model_selfcal.py '
+                                     f'--identifier {inter_img_prefix} --stokes V '
+                                     f'--spatial {spatial_arg}\n\n')
+            syscall += prefix + gen.generate_syscall_predict(msname = stage2_ms,
+                    imgname = inter_img_prefix,
+                    chanout = cfg.WSC_DMASK_CHANNELSOUT,
+                    absmem = absmem)
+            step['syscall'] = syscall
+            steps.append(step)
+            n += 1
 
-                # Direction-dependent selfcal block (mirrors 3GC_peel workflow).
-                # DIR.reg in the CWD defines the calibration direction to extract.
-                dir_region     = 'DIR.reg'
-                dir_img_prefix = inter_img_prefix + '-' + dir_region.split('.')[0]
-                dd_recipe      = 'MODEL_DATA~DIR1_DATA:DIR1_DATA'
-                dd_subtract    = '[1]'
-
-                # Single combined step: fix NaN → extract DIR → add column →
-                # predict DIR into MODEL_DATA → copy to DIR1_DATA → re-predict full sky model
-                step = {}
-                step['step'] = n
-                step['comment'] = f'DD prep for {targetname}: fix NaN, extract DIR, add column, predict DIR, copy, re-predict full model'
-                step['dependency'] = n - 1
-                step['id'] = 'DDPRE'+code
-                step['slurm_config'] = cfg.SLURM_PREDICT
-                step['pbs_config'] = cfg.PBS_WSCLEAN
-                absmem = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
-                py_pfx  = CONTAINER_RUNNER+PYTHON3_CONTAINER+' ' if USE_SINGULARITY else ''
-                wsc_pfx = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' '  if USE_SINGULARITY else ''
-                syscall  = py_pfx + 'python3 ' + TOOLS + '/fix_nan_models.py ' + inter_img_prefix + '\n\n'
-                if cfg.MOD_MODEL_SELFCAL and cfg.WSC_POL != 'I':
-                    spatial_arg = target_mod_region if target_mod_region is not None else mask
-                    syscall += py_pfx + (f'python3 {TOOLS}/mod_model_selfcal.py '
-                                         f'--identifier {inter_img_prefix} --stokes V '
-                                         f'--spatial {spatial_arg}\n\n')
-                syscall += py_pfx + 'python3 ' + OXKAT + '/3GC_split_model_images.py '
-                syscall +=          '--region ' + dir_region + ' --prefix ' + inter_img_prefix + '\n\n'
-                syscall += py_pfx + 'python3 ' + TOOLS + '/add_MS_column.py '
-                syscall +=          '--colname DIR1_DATA ' + stage2_ms + '\n\n'
-                syscall += wsc_pfx + gen.generate_syscall_predict(msname = stage2_ms,
-                        imgname = dir_img_prefix,
-                        chanout = cfg.WSC_DMASK_CHANNELSOUT,
-                        absmem  = absmem) + '\n\n'
-                syscall += py_pfx + 'python3 ' + TOOLS + '/copy_MS_column.py '
-                syscall +=          '--fromcol MODEL_DATA --tocol DIR1_DATA ' + stage2_ms + '\n\n'
-                syscall += wsc_pfx + gen.generate_syscall_predict(msname = stage2_ms,
-                        imgname = inter_img_prefix,
-                        chanout = cfg.WSC_DMASK_CHANNELSOUT,
-                        absmem  = absmem)
-                step['syscall'] = syscall
-                steps.append(step)
-                n += 1
-
-                step = {}
-                step['step'] = n
-                step['comment'] = 'Run QuartiCal DD self-calibration (stage 2) on {}'.format(targetname)
-                step['dependency'] = n - 1
-                step['id'] = 'CL2GC'+code
-                step['slurm_config'] = cfg.SLURM_WSCLEAN
-                step['pbs_config'] = cfg.PBS_WSCLEAN
+            step = {}
+            step['step'] = n
+            step['dependency'] = n - 1
+            step['id'] = 'CL2GC'+code
+            step['slurm_config'] = cfg.SLURM_WSCLEAN
+            step['pbs_config'] = cfg.PBS_WSCLEAN
+            if USE_CASA:
+                step['comment'] = 'Run CASA phase self-calibration (stage 2, P2) on the target {}'.format(targetname)
+                syscall = CONTAINER_RUNNER + CASA_CONTAINER+' ' if USE_SINGULARITY else ''
+                syscall += gen.generate_syscall_casa(casascript=f'{OXKAT}/2GC_casa_selfcal.py ms={stage2_ms} mode=P2 solve_parang={CASA_SOLVE_PARANG} parang={CASA_APPLY_PARANG_STAGE2}')
+            else:
+                step['comment'] = 'Run Quartical refined self-calibration (stage 2) on the target {}'.format(targetname)
                 syscall = CONTAINER_RUNNER + QUARTICAL_CONTAINER+' ' if USE_SINGULARITY else ''
-                extra_args = (f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
-                              f' input_model.recipe={dd_recipe} output.subtract_directions={dd_subtract}')
+                extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
+                if ref_ant_arg is not None:
+                    extra_args += f' solver.reference_antenna={ref_ant_arg}'
+                for term, _, new_fi in freq_int_overrides_stage2:
+                    extra_args += f' {term}.freq_interval={new_fi}'
                 if PARANGMODEL:
                     # Forward-rotate the model to match feed-frame DATA.
                     extra_args += ' input_model.apply_p_jones=true'
                 if not cfg.CAL_1GC_APPLYPARANG:
                     # Last solve: derotate CORRECTED_DATA back to the sky frame.
                     extra_args += ' output.apply_p_jones_inv=true'
-                if ref_ant_arg is not None:
-                    extra_args += f' solver.reference_antenna={ref_ant_arg}'
-                for term, _, new_fi in freq_int_overrides_stage2:
-                    extra_args += f' {term}.freq_interval={new_fi}'
                 if maxuvl != '' or minuvl != '':
                     extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
-                syscall += gen.generate_syscall_quartical(yaml = CAL_DDECAL_YAML,
+                syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
                         myms = stage2_ms,
                         extra_args = extra_args)
-                step['syscall'] = syscall
-                steps.append(step)
-                n += 1
-
-            else:
-
-                step = {}
-                step['step'] = n
-                step['comment'] = 'Run wsclean-predict on intermask model for source {}'.format(targetname)
-                step['dependency'] = n - 1
-                step['id'] = 'PRCMI'+code
-                step['slurm_config'] = cfg.SLURM_PREDICT
-                step['pbs_config'] = cfg.PBS_WSCLEAN
-                absmem = gen.absmem_helper(step,INFRASTRUCTURE,cfg.WSC_ABSMEM)
-                prefix = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
-                syscall = prefix + 'python3 '+TOOLS+'/fix_nan_models.py ' + inter_img_prefix + '\n\n'
-                if cfg.MOD_MODEL_SELFCAL and cfg.WSC_POL != 'I':
-                    spatial_arg = target_mod_region if target_mod_region is not None else mask
-                    syscall += prefix + (f'python3 {TOOLS}/mod_model_selfcal.py '
-                                         f'--identifier {inter_img_prefix} --stokes V '
-                                         f'--spatial {spatial_arg}\n\n')
-                syscall += prefix + gen.generate_syscall_predict(msname = stage2_ms,
-                        imgname = inter_img_prefix,
-                        chanout = cfg.WSC_DMASK_CHANNELSOUT,
-                        absmem = absmem)
-                step['syscall'] = syscall
-                steps.append(step)
-                n += 1
-
-                step = {}
-                step['step'] = n
-                step['dependency'] = n - 1
-                step['id'] = 'CL2GC'+code
-                step['slurm_config'] = cfg.SLURM_WSCLEAN
-                step['pbs_config'] = cfg.PBS_WSCLEAN
-                if USE_CASA:
-                    step['comment'] = 'Run CASA phase self-calibration (stage 2, P2) on the target {}'.format(targetname)
-                    syscall = CONTAINER_RUNNER + CASA_CONTAINER+' ' if USE_SINGULARITY else ''
-                    syscall += gen.generate_syscall_casa(casascript=f'{OXKAT}/2GC_casa_selfcal.py ms={stage2_ms} mode=P2 solve_parang={CASA_SOLVE_PARANG} parang={CASA_APPLY_PARANG_STAGE2}')
-                else:
-                    step['comment'] = 'Run Quartical refined self-calibration (stage 2) on the target {}'.format(targetname)
-                    syscall = CONTAINER_RUNNER + QUARTICAL_CONTAINER+' ' if USE_SINGULARITY else ''
-                    extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
-                    if ref_ant_arg is not None:
-                        extra_args += f' solver.reference_antenna={ref_ant_arg}'
-                    for term, _, new_fi in freq_int_overrides_stage2:
-                        extra_args += f' {term}.freq_interval={new_fi}'
-                    if PARANGMODEL:
-                        # Forward-rotate the model to match feed-frame DATA.
-                        extra_args += ' input_model.apply_p_jones=true'
-                    if not cfg.CAL_1GC_APPLYPARANG:
-                        # Last solve: derotate CORRECTED_DATA back to the sky frame.
-                        extra_args += ' output.apply_p_jones_inv=true'
-                    if maxuvl != '' or minuvl != '':
-                        extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
-                    syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
-                            myms = stage2_ms,
-                            extra_args = extra_args)
-                step['syscall'] = syscall
-                steps.append(step)
-                n += 1
+            step['syscall'] = syscall
+            steps.append(step)
+            n += 1
 
             # Safety check: verify parang solve succeeded; fall back to feed-frame + CASA applycal if not
             # (QuartiCal only; CASA applies parang itself in stage 2)
             if not cfg.CAL_1GC_APPLYPARANG and not USE_CASA:
-                fallback_yaml = CAL_DDECAL_YAML if DO_DD_SELFCAL else cfg.CAL_2GC_YAML_STAGE2
                 fallback_extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
-                if DO_DD_SELFCAL:
-                    fallback_extra_args += f' input_model.recipe={dd_recipe} output.subtract_directions={dd_subtract}'
                 if maxuvl != '' or minuvl != '':
                     fallback_extra_args += f' input_ms.select_uv_range=[{minuv_val},{maxuv_val}]'
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
-                    gen.generate_syscall_quartical(yaml=fallback_yaml, myms=stage2_ms, extra_args=fallback_extra_args)
+                    gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE2, myms=stage2_ms, extra_args=fallback_extra_args)
 
                 step = {}
                 step['step'] = n

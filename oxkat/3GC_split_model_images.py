@@ -13,8 +13,13 @@
 #
 # Parallelised with ProcessPoolExecutor; SLURM-aware resource capping.
 #
+# Output names are <outprefix>-<suffix><rest of the input name after prefix>,
+# e.g. img_x_peelmodel-DIR1-0000-I-model.fits. --outprefix defaults to --prefix
+# and --suffix to the region file name without its extension.
+#
 # Usage:
-#   python 3GC_split_model_images.py --region target.reg --prefix img_prefix [--subtract]
+#   python 3GC_split_model_images.py --region target.reg --prefix img_prefix
+#                                    [--outprefix out_prefix] [--suffix DIR1] [--subtract]
 
 
 import glob
@@ -22,6 +27,7 @@ import numpy
 import os
 import re
 import shutil
+import sys
 import time
 from astropy import wcs
 from astropy.io import fits
@@ -355,7 +361,7 @@ def compute_max_workers(image_list):
 # ---------------------------------------------------------------------------------------
 
 
-def process_one(fits_file, circles, model_pattern, suffix, subtract, idx, n_total):
+def process_one(fits_file, circles, model_pattern, out_pattern, suffix, subtract, idx, n_total):
     """
     Process a single per-channel model FITS file:
       1. Read the model image
@@ -370,8 +376,9 @@ def process_one(fits_file, circles, model_pattern, suffix, subtract, idx, n_tota
     ----------
     fits_file     : str  -- path to the input model FITS file
     circles       : list -- list of (RA, Dec, radius) tuples in degrees
-    model_pattern : str  -- wsclean prefix used to construct output filenames
-    suffix        : str  -- region file basename (sans extension), appended to output
+    model_pattern : str  -- wsclean prefix of the input model images
+    out_pattern   : str  -- prefix that replaces model_pattern in the output filenames
+    suffix        : str  -- appended to out_pattern in the output filenames
     subtract      : bool -- if True, also write the complementary (subtracted) model
     idx           : int  -- 1-based index for progress logging
     n_total       : int  -- total number of images being processed
@@ -383,8 +390,8 @@ def process_one(fits_file, circles, model_pattern, suffix, subtract, idx, n_tota
     try:
         msg(f'[{idx}/{n_total}] Processing: {os.path.basename(fits_file)}')
 
-        # Output filename: insert the region suffix into the model prefix
-        dir1_fits = fits_file.replace(model_pattern, model_pattern + '-' + suffix)
+        # Output filename: output prefix plus suffix in place of the model prefix
+        dir1_fits = fits_file.replace(model_pattern, out_pattern + '-' + suffix, 1)
 
         # Read the model image and initialise a zero-valued mask of the same shape
         img  = get_image(fits_file)
@@ -415,7 +422,7 @@ def process_one(fits_file, circles, model_pattern, suffix, subtract, idx, n_tota
         # Subtracted model: everything outside the region(s)
         if subtract:
             subtract_fits = fits_file.replace(
-                model_pattern, model_pattern + '-' + suffix + '-subtracted')
+                model_pattern, out_pattern + '-' + suffix + '-subtracted', 1)
             subt = img * (1.0 - mask)
             shutil.copyfile(fits_file, subtract_fits)
             flush_fits(subt, subtract_fits)
@@ -439,6 +446,10 @@ def main():
                       help='DS9 region file (circles and/or ellipses)')
     parser.add_option('--prefix', dest='model_pattern',
                       help='WSClean image prefix (e.g. img_1234_target)')
+    parser.add_option('--outprefix', dest='out_pattern', default='',
+                      help='Prefix for the output images (default = --prefix)')
+    parser.add_option('--suffix', dest='suffix', default='',
+                      help='Suffix appended to the output prefix (default = region file name without extension)')
     parser.add_option('--subtract', dest='subtract', default=False,
                       action='store_true',
                       help='Also produce model with region components subtracted')
@@ -446,18 +457,22 @@ def main():
 
     region_file   = options.region_file
     model_pattern = options.model_pattern
+    out_pattern   = options.out_pattern if options.out_pattern != '' else model_pattern
     subtract      = options.subtract
 
     # --- Parse the DS9 region file ---
     circles = process_region_file(region_file)
+    if not circles:
+        msg(f'ERROR: No circle or ellipse regions found in {region_file}')
+        sys.exit(1)
 
-    # Use the region filename (without extension) as the output suffix
-    suffix = region_file.split('/')[-1].split('.')[0]
+    suffix = options.suffix if options.suffix != '' else os.path.splitext(os.path.basename(region_file))[0]
 
     spacer()
     msg('DS9 region    : ' + region_file)
     msg('Contains      : ' + str(len(circles)) + ' regions (circles + ellipses)')
-    msg('Model suffix  : ' + suffix)
+    msg('Model prefix  : ' + model_pattern)
+    msg('Output prefix : ' + out_pattern + '-' + suffix)
     spacer()
 
     # --- Glob for per-channel model images ---
@@ -466,7 +481,7 @@ def main():
 
     if not model_list:
         msg(f'ERROR: No model images found matching: {model_pattern}-0*model*fits')
-        return
+        sys.exit(1)
 
     msg(f'Found {len(model_list)} model images')
 
@@ -503,7 +518,7 @@ def main():
     with ProcessPoolExecutor(max_workers=max_workers) as pool:
         # Submit one future per model image
         futures = {
-            pool.submit(process_one, im, circles, model_pattern, suffix,
+            pool.submit(process_one, im, circles, model_pattern, out_pattern, suffix,
                         subtract, i + 1, n_total): im
             for i, im in enumerate(model_list)
         }
@@ -522,6 +537,8 @@ def main():
 
     msg('')
     msg(f'Done: {n_ok} processed, {n_err} errors (total {n_total} images)')
+    if n_err > 0:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

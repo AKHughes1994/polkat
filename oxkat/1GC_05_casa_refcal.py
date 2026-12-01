@@ -31,7 +31,7 @@ Which field each table is taken from:
     B   always the primary
     G/F the field's own amplitudes (targets: their paired secondary), or the
         primary's with CAL_1GC_AMP_FROM_PRIMARY
-    Df  always the primary
+    Df  always the primary: one solution, or one per primary scan with DF_PER_SCAN
     Xf  always the polang cal
 """
 
@@ -352,6 +352,14 @@ def delay_field(field):
     """
     return bpcal_name if CAL_1GC_DELAY_FROM_PRIMARY else field
 
+# Leakage (Df) on the primary: one solution over all of its scans (False), or
+# one per scan (True), interpolated linearly in time when applied, as the gains
+# are. Per-scan solutions follow any drift in the leakage between primary scans,
+# at the cost of signal-to-noise per solution; with a single primary scan the
+# two are the same.
+DF_PER_SCAN = False
+DF_COMBINE = '' if DF_PER_SCAN else 'scan'
+
 
 # ---------------------------------------------------------------------------- #
 # ---------------------------------------------------------------------------- #
@@ -516,6 +524,9 @@ if CAL_1GC_DELAY_FROM_PRIMARY:
     print(f'Delays: solving K on the primary ({bpcal_name}) only; secondaries '
           f'and polang cal take those solutions, applied with '
           f'interp={DELAY_INTERP_CARRIED}')
+
+print(f'Leakage: Df solved on the primary ({bpcal_name}) '
+      + ('per scan, interpolated linearly in time' if DF_PER_SCAN else 'over all of its scans combined'))
 
 
 # ------- Gain table names
@@ -710,7 +721,7 @@ def solve_primary(k, gp, bp, g, df, df_append):
         refant=str(ref_ant),
         solint='inf',
         poltype='Df',
-        combine='scan',
+        combine=DF_COMBINE,
         **tables(k_term, (gp, bpcal_name, 'linear'), (bp, bpcal_name, 'linear'),
                  (g, bpcal_name, 'linear')),
         **({'append': False} if df_append is False else {}))
@@ -920,7 +931,7 @@ def solve_df_with_kcross(df):
         refant=str(ref_ant),
         solint='inf',
         poltype='Df',
-        combine='scan',
+        combine=DF_COMBINE,
         **tables((ktab, bpcal_name, delay_interp(bpcal_name, bpcal_name)),
                  (gptab, bpcal_name, 'linear'),
                  (bptab, bpcal_name, 'linear'),
