@@ -101,10 +101,13 @@ def main():
                 print(gen.col('Reference Antenna')+f'WARNING: ref_ant value "{raw_ref_ant}" could not be parsed as a comma-separated list of ints — defaulting to antenna index 0')
                 ref_ant_arg = 0
 
-    # UV taper settings; the baseline cut (metres, WSC_MINUV_M / WSC_MAXUV_M) reaches
-    # wsclean through its defaults and the QuartiCal solves through quartical_uv_range
+    # UV taper settings; the minimum cut (metres, WSC_MINUV_M) reaches wsclean through its
+    # defaults. maxuvl/maxuvm are the maximum cuts of the blind and data-mask model images
+    # (none with WSC_MAXUV_FINAL_ONLY); the final image takes WSC_MAXUVL/WSC_MAXUV_M through
+    # the wsclean defaults, and the solves take gen.solve_max_uv_m() via quartical_uv_range
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl     = cfg.WSC_MINUVL
+    maxuvl, maxuvm = gen.model_max_cuts()
     print(gen.col('UV Range')+'Baselines used for imaging/self-calibration: '+gen.uv_range_label())
 
     # ------------------------------------------------------------------------------
@@ -262,6 +265,8 @@ def main():
             autothreshold = cfg.WSC_AUTOTHRESHOLD_BLIND,
             tukeytaper    = tukeytaper,
             minuvl        = minuvl,
+            maxuvl        = maxuvl,
+            maxuvm        = maxuvm,
             absmem        = absmem)
         for call in imcall:
             syscall += prefix + call + '\n\n'
@@ -304,6 +309,8 @@ def main():
             imsize            = cfg.WSC_CAL_IMSIZE,
             tukeytaper        = tukeytaper,
             minuvl            = minuvl,
+            maxuvl            = maxuvl,
+            maxuvm            = maxuvm,
             automask          = cfg.WSC_SHALLOWMASK,
             localrms          = cfg.WSC_SHALLOWMASK_LOCALRMS,
             autothreshold     = cfg.WSC_INTER_AUTOTHRESHOLD,

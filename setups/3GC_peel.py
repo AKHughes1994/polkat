@@ -90,14 +90,18 @@ def main():
     target_ms = project_info['target_ms']
 
 
-    # The UV cuts and inner taper are applied to the peel solve and the final peeled
-    # image, matching the 2GC pcalmask model (imaged with the same WSC_* settings)
+    # The UV cuts and inner taper are applied to the final peeled image as to the 2GC
+    # pcalmask image. The peel solves against the pcalmask model, a final image that
+    # always has the maximum cut, so the solve is capped at SOLVE_MAXUV_M (metres): the
+    # longest baseline inside the maximum cut at every frequency
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl = cfg.WSC_MINUVL
     maxuvl = cfg.WSC_MAXUVL
     minuvm = cfg.WSC_MINUV_M
     maxuvm = cfg.WSC_MAXUV_M
-    print(gen.col('UV Range')+'Baselines used for peeling/imaging: '+gen.uv_range_label(minuvm, maxuvm))
+    solve_maxuvm = cfg.SOLVE_MAXUV_M
+    print(gen.col('UV Range')+f'Peeled image: min {minuvm or "none"} m, max {maxuvm or "none"} m / {maxuvl or "none"} lambda')
+    print(gen.col('UV Range')+f'Peel solve:   min {minuvm or "none"} m, max {solve_maxuvm or "none"} m')
 
 
     # ------------------------------------------------------------------------------
@@ -359,7 +363,7 @@ def main():
                 peel_args += ' input_model.apply_p_jones=true output.apply_p_jones_inv=true'
             else:
                 peel_args += ' input_model.apply_p_jones=false output.apply_p_jones_inv=false'
-            peel_args += gen.quartical_uv_range(minuvm, maxuvm)
+            peel_args += gen.quartical_uv_range(minuvm, solve_maxuvm)
             peel_call = (CONTAINER_RUNNER+QUARTICAL_CONTAINER+' ' if USE_SINGULARITY else '') + \
                 gen.generate_syscall_quartical(yaml = cfg.CAL_3GC_PEEL_YAML, myms = peel_ms, extra_args = peel_args)
             step['syscall'] = peel_call

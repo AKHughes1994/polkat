@@ -796,6 +796,29 @@ if WSC_MATCHSCALES:
         minuvl = min_baseline / (speed_of_light / 3500.0e6) + 10.
         WSC_MINUVL = '{}.0'.format(round(minuvl))
 
+# --- Maximum baseline cut: final images only, or the self-calibration too ---
+# True: the maximum cuts (WSC_MAXUVL / WSC_MAXUV_M) are applied to the final images
+# only (pcalmask, peeled, calibrator final and SNAP interval images). The images that
+# build a self-calibration model (blind, datamask, intermask, SNAP static model) and the
+# solves use every baseline, so the model and the solve match.
+# False: the maximum cuts are applied to the model images as well, and the solves are
+# capped at SOLVE_MAXUV_M so they only use baselines the model covers.
+# The minimum cuts are applied everywhere either way.
+WSC_MAXUV_FINAL_ONLY = True
+
+# Longest baseline (metres) inside the maximum cuts at every frequency. A wavelength
+# cut L keeps baseline b only where b*f/c <= L, so the conservative length is L*c at
+# the top of the band; WSC_MAXUV_M applies too, the tighter of the two wins. Used to
+# cap the solves against a model made with the maximum cut: every solve when
+# WSC_MAXUV_FINAL_ONLY is False, and the peel solve (against the final pcalmask model).
+_BAND_TOP_HZ = {'UHF': 1088.0e6, 'L': 1712.0e6, 'S0': 2625.0e6, 'S1': 2843.0e6,
+                'S2': 3062.0e6, 'S3': 3281.0e6, 'S4': 3500.0e6}
+SOLVE_MAXUV_M = WSC_MAXUV_M
+if str(WSC_MAXUVL).strip() != '' and BAND in _BAND_TOP_HZ:
+    _maxuvl_m = float(WSC_MAXUVL) * 299792458. / _BAND_TOP_HZ[BAND]
+    if str(WSC_MAXUV_M).strip() == '' or _maxuvl_m < float(WSC_MAXUV_M):
+        SOLVE_MAXUV_M = '{:.1f}'.format(_maxuvl_m)
+
 
 # ------------------------------------------------------------------------
 #

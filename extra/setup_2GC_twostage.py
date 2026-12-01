@@ -137,14 +137,15 @@ def main():
                 ref_ant_arg = 0
 
 
-    # The baseline cut (metres) and taper are used for the blind/datamask images and
-    # self-calibration; QuartiCal's select_uv_range takes metres
+    # The minimum cut and taper are used for the blind/datamask/intermask images and
+    # self-calibration. maxuvl/maxuvm are the maximum cuts of those model images (none
+    # with WSC_MAXUV_FINAL_ONLY); the final pcalmask image takes WSC_MAXUVL/WSC_MAXUV_M
+    # through the wsclean defaults, and the solves take gen.solve_max_uv_m() (metres)
     tukeytaper = cfg.WSC_TUKEYTAPER
     minuvl = cfg.WSC_MINUVL
-    maxuvl = cfg.WSC_MAXUVL
     minuvm = cfg.WSC_MINUV_M
-    maxuvm = cfg.WSC_MAXUV_M
-    print(gen.col('UV Range')+'Baselines used for masking/self-calibration: '+gen.uv_range_label(minuvm, maxuvm))
+    maxuvl, maxuvm = gen.model_max_cuts()
+    print(gen.col('UV Range')+'Baselines used for masking/self-calibration: '+gen.uv_range_label(minuvm))
 
     # ------------------------------------------------------------------------------
     #
@@ -409,7 +410,7 @@ def main():
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
                 for term, _, new_fi in freq_int_overrides_stage1:
                     extra_args += f' {term}.freq_interval={new_fi}'
-                extra_args += gen.quartical_uv_range(minuvm, maxuvm)
+                extra_args += gen.quartical_uv_range(minuvm)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE1,
                         myms = myms,
                         extra_args = extra_args)
@@ -537,7 +538,7 @@ def main():
                 if not cfg.CAL_1GC_APPLYPARANG:
                     # Last solve: derotate CORRECTED_DATA back to the sky frame.
                     extra_args += ' output.apply_p_jones_inv=true'
-                extra_args += gen.quartical_uv_range(minuvm, maxuvm)
+                extra_args += gen.quartical_uv_range(minuvm)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
                         myms = stage2_ms,
                         extra_args = extra_args)
@@ -549,7 +550,7 @@ def main():
             # (QuartiCal only; CASA applies parang itself in stage 2)
             if not cfg.CAL_1GC_APPLYPARANG and not USE_CASA:
                 fallback_extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
-                fallback_extra_args += gen.quartical_uv_range(minuvm, maxuvm)
+                fallback_extra_args += gen.quartical_uv_range(minuvm)
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
                     gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE2, myms=stage2_ms, extra_args=fallback_extra_args)
 

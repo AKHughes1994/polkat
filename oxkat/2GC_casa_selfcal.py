@@ -62,15 +62,17 @@ if CAL_MODE not in MODE_SETTINGS:
 # Pick the gaincal settings for the chosen mode
 settings = MODE_SETTINGS[CAL_MODE]
 
-# Baselines used for the solve: the baseline cut in metres (WSC_MINUV_M/WSC_MAXUV_M)
-# if set, else all, matching the QuartiCal solves
+# Baselines used for the solve, in metres, matching the QuartiCal solves: the minimum
+# cut WSC_MINUV_M, and no maximum with WSC_MAXUV_FINAL_ONLY (the model images have none)
+# or SOLVE_MAXUV_M otherwise (the longest baseline inside the model's maximum cut)
+solve_maxuv_m = '' if WSC_MAXUV_FINAL_ONLY else SOLVE_MAXUV_M
 myuvrange = ''
-if str(WSC_MINUV_M) != '' and str(WSC_MAXUV_M) != '':
-    myuvrange = str(WSC_MINUV_M)+'~'+str(WSC_MAXUV_M)+'m'
+if str(WSC_MINUV_M) != '' and str(solve_maxuv_m) != '':
+    myuvrange = str(WSC_MINUV_M)+'~'+str(solve_maxuv_m)+'m'
 elif str(WSC_MINUV_M) != '':
     myuvrange = '>'+str(WSC_MINUV_M)+'m'
-elif str(WSC_MAXUV_M) != '':
-    myuvrange = '<'+str(WSC_MAXUV_M)+'m'
+elif str(solve_maxuv_m) != '':
+    myuvrange = '<'+str(solve_maxuv_m)+'m'
 
 
 # Timestamped output table in GAINTABLES, suffix set by the mode

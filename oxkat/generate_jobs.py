@@ -524,32 +524,56 @@ def generate_syscall_quartical(yaml,myms,extra_args=''):
 
     return syscall
 
-def quartical_uv_range(minuvm = cfg.WSC_MINUV_M, maxuvm = cfg.WSC_MAXUV_M):
+def model_max_cuts():
+    """
+    (maxuvl, maxuvm) for an image that builds a self-calibration model: no maximum cut
+    with WSC_MAXUV_FINAL_ONLY, otherwise WSC_MAXUVL / WSC_MAXUV_M as configured.
+    """
+    if cfg.WSC_MAXUV_FINAL_ONLY:
+        return '', ''
+    return cfg.WSC_MAXUVL, cfg.WSC_MAXUV_M
+
+def solve_max_uv_m():
+    """
+    Maximum baseline (metres) for a self-calibration solve against a model made with
+    model_max_cuts(): none with WSC_MAXUV_FINAL_ONLY, otherwise SOLVE_MAXUV_M.
+    """
+    return '' if cfg.WSC_MAXUV_FINAL_ONLY else cfg.SOLVE_MAXUV_M
+
+def quartical_uv_range(minuvm = cfg.WSC_MINUV_M, maxuvm = None):
     """
     QuartiCal argument selecting baselines by length, ' input_ms.select_uv_range=[min,max]',
     or '' when there is no cut. QuartiCal's select_uv_range is in metres (it compares
-    sqrt(u^2+v^2) from the UVW column directly), so only the metre cuts are used here;
-    0 leaves that side open.
+    sqrt(u^2+v^2) from the UVW column directly), so only metre cuts are used here;
+    0 leaves that side open. maxuvm defaults to solve_max_uv_m().
     """
+    if maxuvm is None:
+        maxuvm = solve_max_uv_m()
     if str(minuvm).strip() == '' and str(maxuvm).strip() == '':
         return ''
     lo = minuvm if str(minuvm).strip() != '' else 0
     hi = maxuvm if str(maxuvm).strip() != '' else 0
     return f' input_ms.select_uv_range=[{lo},{hi}]'
 
-def uv_range_label(minuvm = cfg.WSC_MINUV_M, maxuvm = cfg.WSC_MAXUV_M):
+def uv_range_label(minuvm = cfg.WSC_MINUV_M, maxuvm = None):
     """
-    Human-readable metre baseline cut for setup printouts. Notes when the
-    wavelength cuts (WSC_MINUVL / WSC_MAXUVL) are also set, since those reach
-    wsclean only and never the calibration solves.
+    Human-readable baseline cuts for setup printouts: the metre minimum, the maximum
+    cut of the final images, and where the maximum applies (WSC_MAXUV_FINAL_ONLY).
+    The wavelength minimum (WSC_MINUVL) reaches wsclean only.
     """
+    if maxuvm is None:
+        maxuvm = solve_max_uv_m()
     lo = f'{minuvm} m' if str(minuvm).strip() != '' else 'none'
-    hi = f'{maxuvm} m' if str(maxuvm).strip() != '' else 'none'
-    label = f'min {lo}, max {hi} (baseline length)'
-    if str(cfg.WSC_MINUVL).strip() != '' or str(cfg.WSC_MAXUVL).strip() != '':
-        label += (f'; WSC_MINUVL/WSC_MAXUVL = [{cfg.WSC_MINUVL}, {cfg.WSC_MAXUVL}] lambda '
-                  'also applied to wsclean only, not to the solves')
-    return label
+    label = f'min {lo} (baseline length)'
+    if str(cfg.WSC_MINUVL).strip() != '':
+        label += f', WSC_MINUVL {cfg.WSC_MINUVL} lambda (wsclean only)'
+    final_max = [f'{v} {u}' for v, u in ((cfg.WSC_MAXUV_M, 'm'), (cfg.WSC_MAXUVL, 'lambda')) if str(v).strip() != '']
+    if not final_max:
+        return label + '; no maximum cut'
+    label += '; maximum ' + ' and '.join(final_max)
+    if cfg.WSC_MAXUV_FINAL_ONLY:
+        return label + ' on the final images only (model images and solves use every baseline)'
+    return label + f' on the model and final images, solves capped at {maxuvm} m'
 
 def generate_syscall_tricolour(myms = '',
                           config = '',
