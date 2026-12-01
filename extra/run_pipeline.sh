@@ -22,13 +22,21 @@ CLUSTER=${1:-idia}
 START=${2:-0}
 POLL=${POLL:-300}
 
-# Each stage is either:
-#   "setup_script.py|submit_script.sh"   -- run setup, then submit
-#   "submit_script.sh"                   -- no setup, just submit
+# Each stage is one of:
+#   "setup_script.py|submit_script.sh"        -- run setup with the cluster name, then submit
+#   "setup_script.py|submit_script.sh|args"   -- run setup with these arguments instead
+#                                                ({CLUSTER} is replaced by the cluster name;
+#                                                globs are passed to the setup unexpanded)
+#   "submit_script.sh"                        -- no setup, just submit
+# Uncomment the optional stages to run them.
 STAGES=(
   "setups/0_GET_INFO.py|submit_info_job.sh"
   "setups/1GC.py|submit_1GC_jobs.sh"
   "extra/setup_2GC_twostage.py|submit_2GC_jobs.sh"
+  # "extra/setup_2GC_cals.py|submit_2GC_cal_jobs.sh"        # calibrators in CALS_TO_IMAGE; CAL_COMBINESCAN = True for SNAP
+  # "setups/3GC_peel.py|submit_3GC_peel_jobs.sh"            # needs a *peel*.reg region file or CAL_3GC_PEEL_REGION
+  # "setups/SNAP.py|submit_snap_jobs.sh"
+  # "extra/setup_extended_imaging.py|submit_extended_imaging_jobs.sh|*_stage2.ms -i {CLUSTER}"   # edit the MS pattern
   # "setups/RMSYNTH.py|submit_rmsynth_jobs.sh"
 )
 
@@ -81,10 +89,11 @@ for ((i=START; i<${#STAGES[@]}; i++)); do
   entry=${STAGES[i]}
 
   if [[ $entry == *"|"* ]]; then
-    setup=${entry%%|*}
-    subs=${entry##*|}
-    log "=== stage $i: $setup ==="
-    python3 "$setup" "$CLUSTER" || { log "setup failed"; exit 1; }
+    IFS='|' read -r setup subs args <<< "$entry"
+    args=${args:-'{CLUSTER}'}
+    read -ra setup_args <<< "${args//'{CLUSTER}'/$CLUSTER}"
+    log "=== stage $i: $setup ${setup_args[*]} ==="
+    python3 "$setup" "${setup_args[@]}" || { log "setup failed"; exit 1; }
   else
     subs=$entry
     log "=== stage $i: (no setup) ==="

@@ -86,14 +86,23 @@ def main():
     #
     # Resolve, per target, the MS that SNAP_split_sources.py will split from.
     # Priority order: stage2 MS (two-stage selfcal) -> project target MS
-    # (1GC_08 split) -> working MS, as a last resort. Resolved here (at setup
-    # time, on disk) rather than inside SNAP_split_sources.py, so a target
-    # with no usable MS is caught before any jobs are generated for it.
+    # (1GC_08 split) -> self-calibrated calibrator MS (extra/setup_2GC_cals.py
+    # with CAL_COMBINESCAN = True, <working ms>_<field>.ms) -> working MS, as a
+    # last resort. Resolved here (at setup time, on disk) rather than inside
+    # SNAP_split_sources.py, so a target with no usable MS is caught before any
+    # jobs are generated for it.
     #
     # ------------------------------------------------------------------------------
 
     raw_target_names = project_info['target_names']
     target_ms_files  = project_info['target_ms']
+
+    # Final image prefix identifier of extra/setup_2GC_cals.py, used as the SNAP
+    # model for a field split from its calibrator MS
+    CAL_MODELIDENTIFIER = 'diagnostic'
+
+    def calibrator_ms(targetname):
+        return myms.replace('.ms', f'_{targetname}.ms')
 
     def resolve_split_source_ms(targetname):
         if targetname in raw_target_names:
@@ -107,6 +116,8 @@ def main():
             return stage2_ms
         elif project_target_ms and o.isdir(project_target_ms):
             return project_target_ms
+        elif o.isdir(calibrator_ms(targetname)):
+            return calibrator_ms(targetname)
         elif o.isdir(myms):
             return myms
         else:
@@ -205,6 +216,7 @@ def main():
             code = gen.get_target_code(targetname)
             steps = []
             filename_targetname = gen.scrub_target_name(targetname)
+            source_ms = target_source_ms[targetname]
 
             # Target-specific kill file
             kill_file = SCRIPTS+'/kill_snap_jobs_'+filename_targetname+'.sh'
@@ -214,29 +226,38 @@ def main():
 
             n = 0 # Start counting
 
-            # If model image(s) have been specified use it to predict [DEFAULT assumes 2GC pcalmask]
-            model_image_prefix = IMAGES + '/img_' + target_ms.replace('_snapshot','') + '_' + cfg.SNAP_MODELIDENTIFIER
+            # If model image(s) have been specified use it to predict [DEFAULT assumes 2GC pcalmask].
+            # A field split from its self-calibrated calibrator MS uses that calibrator's
+            # final model instead (imaged at WSC_CAL_CHANNELSOUT), matching the split data
+            if source_ms == calibrator_ms(targetname):
+                model_identifier = CAL_MODELIDENTIFIER
+                model_nchan = cfg.WSC_CAL_CHANNELSOUT
+                print(gen.col('Model')+f'calibrator 2GC model (extra/setup_2GC_cals.py, {CAL_MODELIDENTIFIER})')
+            else:
+                model_identifier = cfg.SNAP_MODELIDENTIFIER
+                model_nchan = cfg.WSC_PCAL_CHANNELSOUT
+            model_image_prefix = IMAGES + '/img_' + target_ms.replace('_snapshot','') + '_' + model_identifier
             existing_model_files = glob.glob(model_image_prefix + '*model.fits')
             # Snapshot predict needs a single, time-independent sky model. If the
             # existing model was produced with -intervals-out it will carry
             # per-timestep naming (e.g. "-t0000-"), so it can't be reused as-is.
             existing_model_is_time_resolved = any(re.search(r'-t\d+-', f) for f in existing_model_files)
 
-            if cfg.SNAP_MODELIDENTIFIER == '' or existing_model_files == []:
+            if model_identifier == '' or existing_model_files == []:
                 model_outcome = 'No identifier found — performing time-averaged imaging'
             elif existing_model_is_time_resolved:
-                model_outcome = f'Identifier found ({cfg.SNAP_MODELIDENTIFIER}), failed checks (time-resolved model) — performing time-averaged imaging'
-            elif cfg.WSC_PCAL_CHANNELSOUT != cfg.SNAP_CHANNELSOUT:
-                model_outcome = f'Identifier found ({cfg.SNAP_MODELIDENTIFIER}), failed checks (channel mismatch) — performing time-averaged imaging'
+                model_outcome = f'Identifier found ({model_identifier}), failed checks (time-resolved model) — performing time-averaged imaging'
+            elif model_nchan != cfg.SNAP_CHANNELSOUT:
+                model_outcome = f'Identifier found ({model_identifier}), failed checks (channel mismatch) — performing time-averaged imaging'
             else:
-                model_outcome = f'Identifier found ({cfg.SNAP_MODELIDENTIFIER}), passed checks — skipping time-averaged imaging'
+                model_outcome = f'Identifier found ({model_identifier}), passed checks — skipping time-averaged imaging'
 
             gen.print_spacer()
             print(gen.col(targetname)+model_outcome)
 
-            if (cfg.SNAP_MODELIDENTIFIER != '' and existing_model_files != []
+            if (model_identifier != '' and existing_model_files != []
                     and not existing_model_is_time_resolved
-                    and cfg.WSC_PCAL_CHANNELSOUT == cfg.SNAP_CHANNELSOUT):
+                    and model_nchan == cfg.SNAP_CHANNELSOUT):
                 pass
 
             # Say (for example) you *accidentally* removed pcalmask model, then this is necessary

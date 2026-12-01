@@ -541,7 +541,7 @@ CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase.yaml'
 
 # Other templates in data/quartical/ (point either stage at one, or copy and edit):
 #   2GC_ampphase.yaml     G complex (amplitude + phase)
-#   2GC_complex.yaml      G complex (calibrator default, CAL_2GC_FILE)
+#   2GC_complex.yaml      G complex
 #   2GC_complex_2x2.yaml  G diag_complex
 #   2GC_polmulti.yaml     K delay_and_offset + G complex
 
@@ -577,6 +577,8 @@ WSC_MAXUV_M   = ''     # Maximum baseline length in metres (-maxuvw-m); '' = no 
                        # The metre cuts are used by wsclean and by every self-calibration solve
                        # (QuartiCal select_uv_range and CASA uvrange, both in metres), and by
                        # DDFacet/killMS (in km). Set by WSC_BASELINE_CUT below by default.
+WSC_MAXUV_FINAL_ONLY = True  # Max cuts on the final images only; False also cuts the model
+                             # images and caps the solves at SOLVE_MAXUV_M
 WSC_EVEN      = False  # Image even time-slots only (-even-timesteps)
 WSC_ODD       = False  # Image odd time-slots only (-odd-timesteps)
 WSC_INTERVAL0 = None   # First time interval to image (-interval start)
@@ -796,21 +798,9 @@ if WSC_MATCHSCALES:
         minuvl = min_baseline / (speed_of_light / 3500.0e6) + 10.
         WSC_MINUVL = '{}.0'.format(round(minuvl))
 
-# --- Maximum baseline cut: final images only, or the self-calibration too ---
-# True: the maximum cuts (WSC_MAXUVL / WSC_MAXUV_M) are applied to the final images
-# only (pcalmask, peeled, calibrator final and SNAP interval images). The images that
-# build a self-calibration model (blind, datamask, intermask, SNAP static model) and the
-# solves use every baseline, so the model and the solve match.
-# False: the maximum cuts are applied to the model images as well, and the solves are
-# capped at SOLVE_MAXUV_M so they only use baselines the model covers.
-# The minimum cuts are applied everywhere either way.
-WSC_MAXUV_FINAL_ONLY = True
-
-# Longest baseline (metres) inside the maximum cuts at every frequency. A wavelength
-# cut L keeps baseline b only where b*f/c <= L, so the conservative length is L*c at
-# the top of the band; WSC_MAXUV_M applies too, the tighter of the two wins. Used to
-# cap the solves against a model made with the maximum cut: every solve when
-# WSC_MAXUV_FINAL_ONLY is False, and the peel solve (against the final pcalmask model).
+# Solve cap (metres) for a model made with the max cuts: WSC_MAXUVL at the top of
+# the band, or WSC_MAXUV_M if tighter. Used by the peel solve, and by all solves
+# when WSC_MAXUV_FINAL_ONLY is False
 _BAND_TOP_HZ = {'UHF': 1088.0e6, 'L': 1712.0e6, 'S0': 2625.0e6, 'S1': 2843.0e6,
                 'S2': 3062.0e6, 'S3': 3281.0e6, 'S4': 3500.0e6}
 SOLVE_MAXUV_M = WSC_MAXUV_M
@@ -838,9 +828,10 @@ CAL_COMBINESCAN = False
 # avoids cleaning noise into the model before self-calibration.
 WSC_CALS_BLINDMASK = WSC_AUTOMASK_BLIND * 3
 
-# Calibrator 2GC self-calibration file (extra/setup_2GC_cals.py): full 2x2 complex
-# (amplitude and phase) solutions, assuming this is for a pol cal
-CAL_2GC_FILE = DATA+'/quartical/2GC_complex.yaml'
+# Calibrator 2GC self-calibration file (extra/setup_2GC_cals.py): phase-only G solutions,
+# as the stage-2 target solve (CAL_2GC_YAML_STAGE2). Use 2GC_complex.yaml for full complex
+# (amplitude and phase) solutions.
+CAL_2GC_FILE = DATA+'/quartical/2GC_phase.yaml'
 
 # ------------------------------------------------------------------------
 #
