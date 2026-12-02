@@ -1,6 +1,6 @@
 input_ms:
   data_column: DATA
-  sigma_column:
+  sigma_column: SIGMA_SPECTRUM
   weight_column:
   time_chunk: '250'
   freq_chunk: '0'

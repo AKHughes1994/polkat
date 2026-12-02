@@ -97,7 +97,7 @@ if MACHINE == 'pi2':
     NODE_CONTAINER_PATH = [HOME+'/containers/', '/mnt/ephem/containers', CWD, HOME]
 
 
-PYTHON3_PATTERN = 'polkat-0.2.5'
+PYTHON3_PATTERN = 'polkat-0.2.6'
 CASA_PATTERN = PYTHON3_PATTERN
 CASA_RUNNER = 'singularity exec --env MPLBACKEND=Agg,DISPLAY= '  # Prefix for every CASA call (headless: Agg matplotlib backend, no X display)
 QUARTICAL_PATTERN = PYTHON3_PATTERN
