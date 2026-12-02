@@ -48,10 +48,12 @@
 #       moment, printed alongside RM-Tools' own mom2CCFDF (from RMclean.json)
 #       as a cross-check.
 #
+#   RESULTS/img_*_pcalmask_rmsynth_RMclean.json / _RMsynth.json, or
 #   RESULTS/img_*_diagnostic_rmsynth_RMclean.json / _RMsynth.json
 #       Same keys as above, but for the polarization-angle calibrator's own
-#       diagnostic RM synthesis (written by RMSYNTH_01B_systematics.py when
-#       cfg.CAL_1GC_DIAGNOSTICS is set). Used as a calibrator sanity check,
+#       RM synthesis (written by RMSYNTH_01B_systematics.py from the
+#       extra/setup_2GC_cals.py images, or the cfg.CAL_1GC_DIAGNOSTICS images).
+#       The pcalmask result is preferred. Used as a calibrator sanity check,
 #       printed if found.
 #
 # Position (hmsdms) is derived from I_RA_deg/I_DEC_deg above via
@@ -216,7 +218,11 @@ def main():
             line('Position (hmsdms)', hmsdms if hmsdms is not None else 'N/A')
 
         # Polarization-angle calibrator diagnostic cross-check, if present
-        diag_rmclean_paths = sorted(glob.glob(o.join(cfg.RESULTS, 'img_*_diagnostic_rmsynth_RMclean.json')))
+        diag_rmclean_paths = []
+        for identifier in ('pcalmask', 'diagnostic'):
+            diag_rmclean_paths = sorted(glob.glob(o.join(cfg.RESULTS, f'img_*_{identifier}_rmsynth_RMclean.json')))
+            if diag_rmclean_paths:
+                break
         if diag_rmclean_paths:
             diag_rmclean_path = diag_rmclean_paths[0]
             with open(diag_rmclean_path) as f:

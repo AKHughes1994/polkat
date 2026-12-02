@@ -230,8 +230,7 @@ def apply_syscall(plan, ms, runner, containers, use_singularity):
         return runner + containers[name] + ' ' if use_singularity else ''
     TOOLS = cfg.TOOLS
     if plan['mode'] == 'quartical':
-        syscall  = pfx('python3') + f'python3 {TOOLS}/add_MS_column.py --colname MODEL_DATA,CORRECTED_DATA {ms}\n'
-        syscall += pfx('quartical') + gen.generate_syscall_quartical(yaml = plan['qc_yaml'], myms = ms, extra_args = plan['qc_args'])
+        syscall  = pfx('quartical') + gen.generate_syscall_quartical(yaml = plan['qc_yaml'], myms = ms, extra_args = plan['qc_args'])
     elif plan['mode'] == 'casa':
         syscall  = pfx('casa') + gen.generate_syscall_casa(casascript=f'{TOOLS}/casa_apply_gains.py ms={ms} gaintables={",".join(plan["casa_tabs"])}')
     else:

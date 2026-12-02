@@ -290,11 +290,11 @@ def main():
 
             step = {}
             step['step'] = n
-            step['comment'] = 'Adding direction model and output columns to ' + peel_ms
+            step['comment'] = 'Adding direction model columns to ' + peel_ms
             step['dependency'] = n - 1
             step['id'] = 'ADDIR'+code
             prefix = CONTAINER_RUNNER+PYTHON3_CONTAINER+' ' if USE_SINGULARITY else ''
-            colnames = ','.join([f'DIR{k+1}_DATA' for k in range(len(CAL_3GC_PEEL_REGION))] + ['CORRECTED_DATA'])
+            colnames = ','.join([f'DIR{k+1}_DATA' for k in range(len(CAL_3GC_PEEL_REGION))])
             step['syscall'] = prefix + 'python3 '+TOOLS+f'/add_MS_column.py --colname {colnames} {peel_ms}'
             steps.append(step)
             n+= 1

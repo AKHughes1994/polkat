@@ -42,6 +42,10 @@ OVERWRITE = True
 PLOT_YLIM_MAD_SIGMA = 10.0
 PLOT_YLIM_PAD       = 0.25
 
+# Calibrator image identifiers, in order of preference: the 2GC self-calibrated
+# image (extra/setup_2GC_cals.py), then the 1GC diagnostic image (setups/1GC.py)
+CAL_IMAGE_IDENTIFIERS = ['pcalmask', 'diagnostic']
+
 # =============================================================================
 
 
@@ -534,9 +538,10 @@ def cleanup_estimate_files():
 
 def find_cal_images(cal_name, stokes='I'):
     """
-    Locate calibrator MFS diagnostic FITS images, prioritising per-scan images.
+    Locate calibrator MFS FITS images, prioritising per-scan images.
 
-    Search order:
+    Each identifier in CAL_IMAGE_IDENTIFIERS is tried in turn, and the first
+    one with any images is used. For that identifier:
       1. Images containing 'scan' in the filename  -->  preferred
       2. All other matching images                  -->  fallback only
 
@@ -554,41 +559,47 @@ def find_cal_images(cal_name, stokes='I'):
                                     one per scan or image set found
     used_fallback : bool         -- True if the non-scan fallback path was taken
     """
-    scan_pattern    = cfg.IMAGES + f'/*{cal_name}*scan*diagnostic-MFS-{stokes}-image.fits'
-    nonscan_pattern = cfg.IMAGES + f'/*{cal_name}*diagnostic-MFS-{stokes}-image.fits'
+    for identifier in CAL_IMAGE_IDENTIFIERS:
+        scan_pattern    = cfg.IMAGES + f'/*{cal_name}*scan*{identifier}-MFS-{stokes}-image.fits'
+        nonscan_pattern = cfg.IMAGES + f'/*{cal_name}*{identifier}-MFS-{stokes}-image.fits'
 
-    msg(f'Locating {cal_name} diagnostic MFS Stokes {stokes} images in {cfg.IMAGES}:')
-    msg(f'  scan pattern     : {scan_pattern}')
-    msg(f'  non-scan pattern : {nonscan_pattern}')
+        msg(f'Locating {cal_name} {identifier} MFS Stokes {stokes} images in {cfg.IMAGES}:')
+        msg(f'  scan pattern     : {scan_pattern}')
+        msg(f'  non-scan pattern : {nonscan_pattern}')
 
-    scan_images    = sorted(glob.glob(scan_pattern))
-    nonscan_images = sorted(glob.glob(nonscan_pattern))
-    used_fallback  = False
+        scan_images    = sorted(glob.glob(scan_pattern))
+        nonscan_images = sorted(glob.glob(nonscan_pattern))
 
-    if scan_images:
-        non_scan_only = [im for im in nonscan_images if im not in scan_images]
+        if scan_images:
+            non_scan_only = [im for im in nonscan_images if im not in scan_images]
 
-        msg(f'Found {len(scan_images)} scan image(s) for {cal_name} Stokes {stokes} '
-            f'-- scan images take priority')
-        if non_scan_only:
-            msg(f'  Ignoring {len(non_scan_only)} non-scan prefix image(s):')
-            for im in non_scan_only:
-                msg(f'    Ignored: {os.path.basename(im)}')
+            msg(f'Found {len(scan_images)} scan image(s) for {cal_name} Stokes {stokes} '
+                f'-- scan images take priority')
+            if non_scan_only:
+                msg(f'  Ignoring {len(non_scan_only)} non-scan prefix image(s):')
+                for im in non_scan_only:
+                    msg(f'    Ignored: {os.path.basename(im)}')
 
-        prefixes = sorted(list(set([im.split('-MFS-')[0] for im in scan_images])))
+            return sorted(list(set([im.split('-MFS-')[0] for im in scan_images]))), False
 
-    elif nonscan_images:
-        msg(f'WARNING: No scan images found for {cal_name} Stokes {stokes} '
-            f'-- falling back to {len(nonscan_images)} non-scan image(s)')
-        prefixes      = sorted(list(set([im.split('-MFS-')[0] for im in nonscan_images])))
-        used_fallback = True
+        if nonscan_images:
+            msg(f'WARNING: No scan images found for {cal_name} Stokes {stokes} '
+                f'-- falling back to {len(nonscan_images)} non-scan image(s)')
+            return sorted(list(set([im.split('-MFS-')[0] for im in nonscan_images]))), True
 
-    else:
-        msg(f'No images found for {cal_name} Stokes {stokes} '
-            f'(tried scan and non-scan patterns above)')
-        prefixes = []
+        msg(f'No {identifier} images found for {cal_name} Stokes {stokes}')
 
-    return prefixes, used_fallback
+    msg(f'No images found for {cal_name} Stokes {stokes} '
+        f'(tried {", ".join(CAL_IMAGE_IDENTIFIERS)} with the scan and non-scan patterns above)')
+    return [], False
+
+
+def zoom_prefix(prefix):
+    """Prefix of the make_cutouts.py zoom images for a calibrator image prefix."""
+    for identifier in CAL_IMAGE_IDENTIFIERS:
+        if prefix.endswith(identifier):
+            return prefix[:-len(identifier)] + identifier + '_zoom'
+    return prefix + '_zoom'
 
 
 def complete_stokes_prefixes(cal_name, prefixes, stokes=('I', 'Q', 'U', 'V')):
@@ -1078,11 +1089,11 @@ def get_primary_systematic(bpcal_name, bpcal_pos):
         # ------------------------------------------------------------------
         CHAN_I_images = sorted(glob.glob(f'{prefix}-[!M]*-I-image.fits'))
         if not CHAN_I_images:
-            prefix_zoom   = prefix.replace('diagnostic', 'diagnostic_zoom')
+            prefix_zoom   = zoom_prefix(prefix)
             CHAN_I_images = sorted(glob.glob(f'{prefix_zoom}-[!M]*-I-image.fits'))
             if CHAN_I_images:
                 msg(f'  Channel I images not found at prefix; '
-                    f'using diagnostic_zoom ({len(CHAN_I_images)} found)')
+                    f'using zoom cutouts ({len(CHAN_I_images)} found)')
 
         chan_keys = ['freq_GHz', 'I_flux_mJy', 'Q_flux_mJy', 'U_flux_mJy', 'V_flux_mJy',
                      'I_rms_mJy', 'Q_rms_mJy', 'U_rms_mJy', 'V_rms_mJy']
@@ -1358,11 +1369,11 @@ def get_polcal_polarization(pacal_name, pacal_pos, bpcal_sys):
         CHAN_I_images = sorted(glob.glob(f'{prefix}-[!M]*-I-image.fits'))
 
         if not CHAN_I_images:
-            prefix_zoom   = prefix.replace('diagnostic', 'diagnostic_zoom')
+            prefix_zoom   = zoom_prefix(prefix)
             CHAN_I_images = sorted(glob.glob(f'{prefix_zoom}-[!M]*-I-image.fits'))
             if CHAN_I_images:
                 msg(f'  Channel I images not found at prefix; '
-                    f'using diagnostic_zoom ({len(CHAN_I_images)} found)')
+                    f'using zoom cutouts ({len(CHAN_I_images)} found)')
                 prefix = prefix_zoom
             else:
                 msg(f'  WARNING: No per-channel images found for scan {k+1} -- '

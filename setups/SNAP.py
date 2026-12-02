@@ -99,7 +99,7 @@ def main():
 
     # Final image prefix identifier of extra/setup_2GC_cals.py, used as the SNAP
     # model for a field split from its calibrator MS
-    CAL_MODELIDENTIFIER = 'diagnostic'
+    CAL_MODELIDENTIFIER = 'pcalmask'
 
     def calibrator_ms(targetname):
         return myms.replace('.ms', f'_{targetname}.ms')

@@ -224,8 +224,9 @@ def main():
         gain_outdir = GAINTABLES + '/2GC_' + filename_fieldname + f'_{stamp}.qc/'
         log_outdir  = LOGS       + '/2GC_' + filename_fieldname + f'_{stamp}.qc/'
 
-        mask_img_prefix  = IMAGES + f'/img_{o.basename(calms)}_mask'
-        diag_img_prefix  = IMAGES + f'/img_{o.basename(calms)}_diagnostic'
+        blind_img_prefix = IMAGES + f'/img_{o.basename(calms)}_datablind'
+        data_img_prefix  = IMAGES + f'/img_{o.basename(calms)}_datamask'
+        pcal_img_prefix  = IMAGES + f'/img_{o.basename(calms)}_pcalmask'
         kill_file        = SCRIPTS + f'/kill_2GC_cal_{filename_fieldname}.sh'
 
         gen.print_spacer()
@@ -251,7 +252,7 @@ def main():
         syscall = ''
         imcall = gen.generate_syscall_wsclean(
             mslist        = [calms],
-            imgname       = mask_img_prefix,
+            imgname       = blind_img_prefix,
             datacol       = 'DATA',
             chanout       = cfg.WSC_BLIND_CHANNELSOUT,
             imsize        = cfg.WSC_CAL_IMSIZE,
@@ -281,12 +282,12 @@ def main():
         step['id']         = 'MKMSK' + code
         syscall  = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
         syscall += gen.generate_syscall_breizorro(
-            restoredimage = f'{mask_img_prefix}-MFS-image.fits',
-            outfile       = f'{mask_img_prefix}-MFS-image.mask.fits')[0]
+            restoredimage = f'{blind_img_prefix}-MFS-image.fits',
+            outfile       = f'{blind_img_prefix}-MFS-image.mask.fits')[0]
         step['syscall'] = syscall
         steps.append(step)
         n += 1
-        mask = f'{mask_img_prefix}-MFS-image.mask.fits'
+        mask = f'{blind_img_prefix}-MFS-image.mask.fits'
 
         # ---- WSDMA: data-masked image using WSC_SHALLOWMASK ---------------------
         step = {}
@@ -301,7 +302,7 @@ def main():
         syscall = ''
         imcall  = gen.generate_syscall_wsclean(
             mslist            = [calms],
-            imgname           = diag_img_prefix,
+            imgname           = data_img_prefix,
             datacol           = 'DATA',
             mask              = mask,
             weight            = cfg.WSC_WEIGHT_CAL,
@@ -337,7 +338,7 @@ def main():
             step['dependency'] = n - 1
             step['id']         = 'FXDMA' + code
             prefix  = CONTAINER_RUNNER + PYTHON3_CONTAINER + ' ' if USE_SINGULARITY else ''
-            syscall = prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_CAL_CHANNELSOUT} {diag_img_prefix}'
+            syscall = prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_CAL_CHANNELSOUT} {data_img_prefix}'
             step['syscall'] = syscall
             steps.append(step)
             n += 1
@@ -352,14 +353,14 @@ def main():
         step['pbs_config']   = cfg.PBS_WSCLEAN
         absmem  = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
         prefix  = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
-        syscall = prefix + 'python3 ' + TOOLS + '/fix_nan_models.py ' + diag_img_prefix + '\n\n'
+        syscall = prefix + 'python3 ' + TOOLS + '/fix_nan_models.py ' + data_img_prefix + '\n\n'
         if cfg.MOD_MODEL_SELFCAL and cfg.WSC_POL != 'I':
             syscall += prefix + (f'python3 {TOOLS}/mod_model_selfcal.py '
-                                 f'--identifier {diag_img_prefix} --stokes V '
+                                 f'--identifier {data_img_prefix} --stokes V '
                                  f'--spatial {mask}\n\n')
         syscall += prefix + gen.generate_syscall_predict(
             msname = calms,
-            imgname = diag_img_prefix,
+            imgname = data_img_prefix,
             chanout = cfg.WSC_CAL_CHANNELSOUT,
             absmem  = absmem)
         step['syscall'] = syscall
@@ -429,7 +430,7 @@ def main():
         syscall = ''
         imcall  = gen.generate_syscall_wsclean(
             mslist            = [calms],
-            imgname           = diag_img_prefix,
+            imgname           = pcal_img_prefix,
             datacol           = 'CORRECTED_DATA',
             mask              = mask,
             weight            = cfg.WSC_WEIGHT_CAL,
@@ -464,8 +465,8 @@ def main():
             step['dependency'] = n - 1
             step['id']         = 'HODSC' + code
             prefix  = CONTAINER_RUNNER + PYTHON3_CONTAINER + ' ' if USE_SINGULARITY else ''
-            syscall  = prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_CAL_CHANNELSOUT} {diag_img_prefix}\n\n'
-            syscall += prefix + f'python3 {cfg.TOOLS}/homogenize_beams.py {diag_img_prefix}'
+            syscall  = prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_CAL_CHANNELSOUT} {pcal_img_prefix}\n\n'
+            syscall += prefix + f'python3 {cfg.TOOLS}/homogenize_beams.py {pcal_img_prefix}'
             step['syscall'] = syscall
             steps.append(step)
             n += 1
