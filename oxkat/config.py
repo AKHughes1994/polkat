@@ -342,6 +342,7 @@ XF_EX                = True  # Was: enable gap-filling by extrapolation into fla
 XF_EX_FRAC           = 0.2   # Was: fraction of good bandwidth to use for extrapolation
 XF_RM_ANG_MAX        = 20.0  # Was: max angular separation [deg] from XF_TARGET_POLANG for a valid RM trial solution
 XF_DELTARM_TRIALS    = [-7,7] # Was: [min, max] RM offsets (rad/m²) defining the atmospheric RM trial grid
+# --------------------------- END OF DEPRECATED ---------------------------
 
 # Reference antennas
 CAL_1GC_REF_ANT = 'auto'             # Comma-separated list to manually specify refant(s)
