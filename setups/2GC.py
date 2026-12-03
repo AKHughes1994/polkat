@@ -2,7 +2,6 @@
 # andrew.hughes@physics.ox.ac.uk
 # fraser.cowie@physics.ox.a.uk
 
-import glob
 import json
 import os
 import os.path as o

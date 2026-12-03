@@ -8,6 +8,7 @@ import math
 import time
 import os
 import os.path as o
+import pickle
 import re
 import subprocess
 import sys
@@ -528,7 +529,7 @@ def get_scan_times(scanpickle):
     fields = []
     for ii in ss:
         fields.append(ii[1])
-    fields = numpy.unique(fields).tolist()
+    fields = sorted(set(fields))
     for field in fields:
         scans = []
         intervals = []
@@ -586,7 +587,7 @@ def generate_syscall_cubical(parset,myms,extra_args=''):
 
     return syscall
 
-QC_SAFEGUARD_SEEN = set()   # each change is printed once per setup run
+qc_safeguard_seen = set()   # each change is printed once per setup run
 
 def quartical_safeguard_args(yaml_path, extra_args='', model_channels=0):
     """
@@ -603,6 +604,8 @@ def quartical_safeguard_args(yaml_path, extra_args='', model_channels=0):
         qc = pyyaml.safe_load(f)
     overrides = dict(tok.split('=', 1) for tok in extra_args.split() if '=' in tok)
     terms = qc.get('solver', {}).get('terms', [])
+    if 'solver.terms' in overrides:   # e.g. solver.terms=[G,A]
+        terms = [t.strip() for t in overrides['solver.terms'].strip('[]').split(',') if t.strip()]
 
     def setting(key):
         section, field = key.split('.', 1)
@@ -632,8 +635,8 @@ def quartical_safeguard_args(yaml_path, extra_args='', model_channels=0):
             changes[f'input_ms.{axis}_chunk'] = (chunk, -(-chunk // step) * step)
 
     for key, (old, new) in changes.items():
-        if (yaml_path, key, new) not in QC_SAFEGUARD_SEEN:
-            QC_SAFEGUARD_SEEN.add((yaml_path, key, new))
+        if (yaml_path, key, new) not in qc_safeguard_seen:
+            qc_safeguard_seen.add((yaml_path, key, new))
             print(col('QuartiCal safeguard')+f'{o.basename(yaml_path)}: {key} {old} -> {new}')
     return {key: new for key, (old, new) in changes.items()}
 

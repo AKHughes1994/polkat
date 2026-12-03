@@ -10,7 +10,6 @@ import sys
 import glob
 import time
 from astropy.io import fits
-import numpy as np
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 
@@ -196,7 +195,7 @@ def main():
     # ================== COMMAND LINE ARGUMENTS ==================
 
     if len(sys.argv) < 2:
-        print('Usage: python3 make_cutouts_alt.py <source_name> [cutout_size]')
+        print('Usage: python3 make_cutouts.py <source_name> [cutout_size]')
         print('  source_name: Name of the source to match in filenames')
         print('  cutout_size: Optional cutout size in pixels (default: 512)')
         sys.exit(1)
