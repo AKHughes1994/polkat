@@ -2,25 +2,15 @@
 # andrew.hughes@physics.ox.ac.uk
 # fraser.cowie@physics.ox.ac.uk
 
-# Feed-frame recovery shared by the 3GC setups (setups/3GC_peel.py, setups/3GC_ddf.py).
+# Splits the 2GC MS into a separate MS for 3GC (peel, DDFacet), with the 2GC-corrected
+# data in the feed frame when CAL_1GC_APPLYPARANG = False. The 2GC MS is never modified.
 #
-# With CAL_1GC_APPLYPARANG = False, 2GC solves in the feed frame and only rotates
-# CORRECTED_DATA into the sky frame at the end. A 3GC solve that must also run in
-# the feed frame needs the 2GC-corrected data without that final rotation. This
-# module works out how to rebuild it from DATA for a given MS:
+# How the feed-frame data is rebuilt:
+#   'quartical'  re-apply the 2GC QuartiCal gains without parang
+#   'casa'       re-apply the 2GC CASA caltables without parang
+#   'baked'      <ms>_pre_parang.ms exists, so DATA is already feed-frame corrected
 #
-#   'quartical'  re-apply the 2GC QuartiCal gains (load_from, no solve, no parang)
-#   'casa'       re-apply the 2GC CASA caltables (applycal, parang=False)
-#   'baked'      2GC fell back to a feed-frame solve + CASA parang
-#                (tools/check_and_fix_parang_selfcal.py left <ms>_pre_parang.ms),
-#                so DATA already holds the 2GC-corrected feed-frame data
-#
-# split_steps() builds the jobs that split the input MS into <target><suffix>.ms
-# with the 2GC-corrected data in the frame the 3GC solve runs in, so each 3GC
-# routine works on its own MS and never modifies the 2GC MS.
-#
-# Every function runs on the login node at setup time, so only the standard
-# library and PyYAML are used.
+# Runs on the login node at setup time (standard library and PyYAML only).
 
 import glob
 import os.path as o
@@ -94,29 +84,29 @@ def qc_apply_args(qc_yaml, gain_dir, overrides, outdir, logdir):
     all_terms = qc.get('solver', {}).get('terms', [])
     terms = [t for t in all_terms if not qc.get(t, {}).get('direction_dependent', False)]
     dd_terms = [t for t in all_terms if t not in terms]
-    missing = [t for t in terms if not o.isdir(o.join(gain_dir, t))]
+    missing = [t for t in terms if not o.isdir(o.join(gain_dir, t))]   # gains 2GC never wrote
     if len(terms) == 0 or missing:
         return None, terms, dd_terms, missing
 
     args  = 'input_ms.data_column=DATA '
-    args += 'input_ms.select_uv_range=[0,0] '
+    args += 'input_ms.select_uv_range=[0,0] '                # every baseline gets corrected
     args += 'input_model.recipe=MODEL_DATA '
-    args += 'input_model.apply_p_jones=false '
+    args += 'input_model.apply_p_jones=false '               # model rotation, unused with no solve
     args += f'output.gain_directory={outdir} '
     args += f'output.log_directory={logdir} '
     args += 'output.products=[corrected_data] '
     args += 'output.columns=[CORRECTED_DATA] '
     args += 'output.subtract_directions=[] '
-    args += 'output.flags=false '
-    args += 'output.apply_p_jones_inv=false '
+    args += 'output.flags=false '                            # leave the 2GC flags as they are
+    args += 'output.apply_p_jones_inv=false '                # no parang: output stays in the feed frame
     args += 'output.overwrite=true '
     args += 'solver.terms=['+','.join(terms)+'] '
-    args += 'solver.iter_recipe=['+','.join(['0']*len(terms))+'] '
+    args += 'solver.iter_recipe=['+','.join(['0']*len(terms))+'] '   # 0 iterations: apply only, no solve
     for t in terms:
-        args += f'{t}.load_from={o.join(gain_dir, t)} '
+        args += f'{t}.load_from={o.join(gain_dir, t)} '      # the 2GC solutions
     for t, _, new_fi in overrides:
         if t in terms:
-            args += f'{t}.freq_interval={new_fi} '
+            args += f'{t}.freq_interval={new_fi} '           # match the intervals 2GC solved with
     return args, terms, dd_terms, missing
 
 
@@ -135,6 +125,7 @@ def resolve(ms, filename_targetname, stamp, tag):
         plan['error'] = f'{ms} is a peeled MS; its DATA is sky frame and cannot be returned to the feed frame'
         return plan
 
+    # Left by the 2GC parang fallback: DATA already holds feed-frame corrected data
     pre_parang = ms.replace('.ms', '_pre_parang.ms')
     if o.isdir(pre_parang):
         plan['mode'] = 'baked'
@@ -145,6 +136,7 @@ def resolve(ms, filename_targetname, stamp, tag):
         plan['error'] = f"CAL_3GC_SELFCAL must be 'auto', 'quartical' or 'casa', got '{cfg.CAL_3GC_SELFCAL}'"
         return plan
 
+    # Gains named in CAL_3GC_SELFCAL_GAINS win; otherwise the latest 2GC gains for this MS
     override = str(cfg.CAL_3GC_SELFCAL_GAINS).strip()
     if override != '':
         if mode_cfg == 'auto':
@@ -158,7 +150,7 @@ def resolve(ms, filename_targetname, stamp, tag):
         casa_tabs = find_casa_gains(ms)
 
     if mode_cfg == 'auto':
-        if qc_dir and casa_tabs:
+        if qc_dir and casa_tabs:   # both exist: use whichever 2GC is set to use
             mode = 'casa' if cfg.CAL_2GC_USE_CASA else 'quartical'
         elif qc_dir:
             mode = 'quartical'
@@ -182,6 +174,7 @@ def resolve(ms, filename_targetname, stamp, tag):
     plan['casa_tabs'] = casa_tabs
 
     if mode == 'quartical':
+        # The YAML that solved the gains, so the same terms and intervals are re-applied
         if cfg.CAL_3GC_SELFCAL_YAML != '':
             qc_yaml, overrides = cfg.CAL_3GC_SELFCAL_YAML, []
         elif kind == 'stage2':
@@ -251,21 +244,13 @@ def copy_column_syscall(ms, fromcol, tocol, runner, containers, use_singularity)
 
 def split_steps(input_ms, out_ms, filename_targetname, stamp, stage, id_stem, code,
                 runner, containers, use_singularity, target_col = 'CORRECTED_DATA'):
-    """Jobs that split input_ms into out_ms with the 2GC-corrected data in target_col.
+    """Jobs that split input_ms into out_ms with the 2GC-corrected data in target_col
+    ('CORRECTED_DATA' or 'DATA'): feed frame when CAL_1GC_APPLYPARANG = False and
+    input_ms is not peeled, sky frame otherwise.
 
-    Feed frame (CAL_1GC_APPLYPARANG = False and input_ms is not peeled): DATA is split
-    and the 2GC gains are re-applied without the parallactic rotation (see resolve), so
-    target_col holds the 2GC-corrected feed-frame data. Otherwise CORRECTED_DATA is
-    split as-is and target_col holds the 2GC-corrected sky-frame data.
-
-    stage names the routine in messages and the QuartiCal output directories
-    (e.g. '3GC_peel'); job ids are id_stem+'SPL'+code and id_stem+'FFR'+code.
-    target_col is 'CORRECTED_DATA' or 'DATA'.
-
-    Returns (steps, feed_frame, error). Each step is a dict with 'id', 'comment',
-    'syscall', 'slurm_config' and 'pbs_config'; the caller sets 'step' and
-    'dependency'. error is a string (and steps empty) when the 2GC gains to
-    re-apply cannot be resolved."""
+    stage (e.g. '3GC_peel') labels messages and QuartiCal output directories.
+    Returns (steps, feed_frame, error); the caller sets each step's 'step' and
+    'dependency'. error is set, and steps empty, when no 2GC gains are found."""
     input_ms = input_ms.rstrip('/')
     casa_pfx = runner + containers['casa'] + ' ' if use_singularity else ''
     TOOLS = cfg.TOOLS
@@ -288,6 +273,7 @@ def split_steps(input_ms, out_ms, filename_targetname, stamp, stage, id_stem, co
     kind = ms_kind(input_ms)
     feed_frame = (not cfg.CAL_1GC_APPLYPARANG) and kind != 'peel'
 
+    # Sky frame: split the corrected data as it is
     if not feed_frame:
         if cfg.CAL_1GC_APPLYPARANG:
             sky_frame_warning(stage, 'CAL_1GC_APPLYPARANG = True (2GC gains solved in the sky frame)')
@@ -305,6 +291,7 @@ def split_steps(input_ms, out_ms, filename_targetname, stamp, stage, id_stem, co
         return [], feed_frame, plan['error']
     print_plan(plan)
 
+    # Feed frame, gains already in DATA: split DATA as it is
     if plan['mode'] == 'baked':
         print(gen.col('Frame')+f'DATA (feed frame, 2GC gains already applied) split into {target_col} of {out_ms}')
         syscall = split_call('data')
@@ -313,11 +300,9 @@ def split_steps(input_ms, out_ms, filename_targetname, stamp, stage, id_stem, co
         add_step('SPL', f'Split DATA (feed frame, 2GC gains already applied) of {input_ms} into {target_col} of {out_ms}', syscall)
         return steps, feed_frame, None
 
+    # Feed frame: split, then re-apply the 2GC gains without parang
     print(gen.col('Frame')+f'DATA (feed frame) split, 2GC gains re-applied without parang into {target_col} of {out_ms}')
-    # QuartiCal reads the recipe's MODEL_DATA even when it only applies gains, and a
-    # DATA-only split leaves that column empty, so for QuartiCal every column is split
-    # (DATA, MODEL_DATA, CORRECTED_DATA); CASA applycal needs DATA only
-    split_column = 'all' if plan['mode'] == 'quartical' else 'data'
+    split_column = 'all' if plan['mode'] == 'quartical' else 'data'   # QuartiCal needs MODEL_DATA, even to only apply
     add_step('SPL', f'Split {"all columns" if split_column == "all" else "DATA"} (feed frame) of {input_ms} into {out_ms}',
              split_call(split_column))
     syscall = apply_syscall(plan, out_ms, runner, containers, use_singularity)

@@ -19,7 +19,10 @@ For each image group (the whole prefix, or each time interval
 1. The channel PSFs are sorted into good, flagged (no valid beam; WSClean
    writes BMAJ=0 for a fully flagged channel) and beam outliers.
 2. The target beam is the smallest ellipse enclosing every good channel
-   beam (one target beam for all intervals if ``cfg.WSC_HOMOGENIZETIME``).
+   beam (one target beam for all intervals if ``cfg.WSC_HOMOGENIZETIME``):
+   the minimum-area enclosing (Löwner-John) ellipse of their 1-sigma
+   contours, centred on the origin and solved with SLSQP. This is the same
+   ellipse Welzl's algorithm finds, to solver tolerance.
 3. For each channel, pypher builds the kernel taking its beam to the target
    beam. The beam images given to pypher, and so the kernel, are
    max(KERNEL_MIN_SIZE, KERNEL_BMAJ_FACTOR x target BMAJ) pixels across,
