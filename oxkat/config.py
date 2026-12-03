@@ -558,8 +558,13 @@ CAL_2GC_APSOLINT = 'inf'             # Amplitude+phase solution interval (DEFUNC
 # QuartiCal: phase-only P1 (64s, replacing the stage 1 delay solve), then P2 (per
 # integration, replacing the stage 2 phase solve).
 # Calibrators always use QuartiCal. The CASA parameters (solints, min S/N) can be
-# changed at the top of that file. Not compatible with DO_DD_SELFCAL in setups/2GC.py.
+# changed at the top of that file.
 CAL_2GC_USE_CASA = False
+
+# Safeguard on every QuartiCal solve: each freq_interval spans at least one model channel
+# (PRE_NCHANS / model channels), and time/freq chunks are whole multiples of every
+# solution interval. Any change is printed when the jobs are generated.
+CAL_QC_SAFEGUARD = True
 
 # QuartiCal YAML configurations for the targets. Both stages are phase-only,
 # solving the diagonal (XX, YY) terms with no amplitudes.
@@ -568,8 +573,11 @@ CAL_2GC_USE_CASA = False
 # the whole band, every 8 integrations.
 CAL_2GC_YAML_STAGE1 = DATA+'/quartical/2GC_delay.yaml'
 
-# Stage 2: phase term G -- per antenna, every integration, in 8-channel blocks.
+# Stage 2: phase term G -- per antenna, every integration, in 16-channel blocks.
 CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase.yaml'
+# Phase plus one amplitude shared by X and Y (8 integrations, 64 channels): amplitude
+# self-cal that cannot change Q/U/V. Avoid for variable targets (flattens light curves).
+# CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase_scalaramp.yaml'
 # To repeat the stage 1 delay solve in stage 2 instead, uncomment:
 # CAL_2GC_YAML_STAGE2 = CAL_2GC_YAML_STAGE1
 

@@ -207,7 +207,7 @@ def main():
     # ================== MODIFIABLE VARIABLES ==================
 
     DIR         = os.path.join('IMAGES', source_name)
-    identifiers = ['pcalmask', 'uniform', 'notaper', 'datamask']
+    identifiers = ['pcalmask', 'uniform', 'notaper', 'datamask', 'intermask']
     suffixes    = ['image.fits', 'residual.fits', 'model.fits', 'image.homogenized.fits']
 
     # ===========================================================

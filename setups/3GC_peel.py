@@ -354,7 +354,8 @@ def main():
             syscall = CONTAINER_RUNNER+QUARTICAL_CONTAINER+' ' if USE_SINGULARITY else ''
             syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_3GC_PEEL_YAML,
                     myms = myms,
-                    extra_args = f'output.gain_directory={gain_outdir_3GC} output.log_directory={log_outdir_3GC} input_model.recipe={recipe} output.subtract_directions={subtract_dirs}')
+                    extra_args = f'output.gain_directory={gain_outdir_3GC} output.log_directory={log_outdir_3GC} input_model.recipe={recipe} output.subtract_directions={subtract_dirs}',
+                    model_channels = cfg.CAL_3GC_PEEL_NCHAN)
             step['syscall'] = syscall
             steps.append(step)
             n += 1

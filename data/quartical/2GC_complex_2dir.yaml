@@ -2,7 +2,7 @@ input_ms:
   data_column: DATA
   sigma_column: SIGMA_SPECTRUM
   weight_column:
-  time_chunk: '250'
+  time_chunk: '28'   # one 28-integration interval per chunk; keep a multiple of every time_interval
   freq_chunk: '0'
   is_bda: false
   group_by:
@@ -66,7 +66,7 @@ G:
   pinned_directions:
   - 0
   time_interval: '28'
-  freq_interval: '8'
+  freq_interval: '16'   # one model channel: 1024 MS channels / 64 model channels
   interp_mode: reim
   interp_method: 2dlinear
   respect_scan_boundaries: true

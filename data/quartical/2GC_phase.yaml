@@ -1,7 +1,7 @@
 input_ms:
   data_column: DATA
   sigma_column: SIGMA_SPECTRUM
-  time_chunk: '115'
+  time_chunk: '16'   # 15-min scan at 8s = 7 chunks in parallel; keep a multiple of every time_interval
   freq_chunk: '0'
   is_bda: false
   group_by:
@@ -52,7 +52,7 @@ solver:
   convergence_criteria: 1e-06
   reference_antenna: 0
 dask:
-  threads: 6  # Controls dask threads i.e. number of chunks processed simultaneously. See docs.
+  threads: 8  # chunks solved at once, a few GB each; fits the smallest (8-CPU, 64 GB) job
   workers: 1
   address:
   scheduler: threads
@@ -63,7 +63,7 @@ G:
   pinned_directions:
   - 0
   time_interval: '1'
-  freq_interval: '8'
+  freq_interval: '16'   # one model channel: 1024 MS channels / 64 model channels
   interp_mode: reim
   interp_method: 2dlinear
   respect_scan_boundaries: true
