@@ -242,6 +242,11 @@ def fix_delay_table(ms, ktab, field, refant, gaintable=(), gainfield=(), interp=
         gaincal's prior tables and how they were applied.
     uvrange : str
         gaincal's uvrange (metres).
+
+    Returns
+    -------
+    str
+        One line saying what was done, for the 1GC_05 decision log.
     """
     # Leading refant of gaincal's list, given as an index or a name
     names = list(read_col(f"{ms}/ANTENNA", "NAME"))
@@ -254,20 +259,20 @@ def fix_delay_table(ms, ktab, field, refant, gaintable=(), gainfield=(), interp=
     rows = np.flatnonzero(read_col(ktab, "FIELD_ID") == fid)
     if not rows.size:
         print(f"fix_delay_table: no solutions for {field} in {ktab}")
-        return
+        return f"{os.path.basename(ktab)} {field}: no solutions"
     ants = read_col(ktab, "ANTENNA1")[rows]
     scans = read_col(ktab, "SCAN_NUMBER")[rows]
     casa_delay = read_col(ktab, "FPARAM")[rows, 0, :]
     casa_flag = read_col(ktab, "FLAG")[rows, 0, :]
-    casa_ref = sorted({names[a] for a in read_col(ktab, "ANTENNA2")[rows]})
 
     # Fraction of CASA's solutions (all scans, antennas, polarizations) flagged
     flagged = float(casa_flag.mean())
     rewrite = flagged >= CAL_1GC_KFIX_FLAG_FRAC
     print(f"fix_delay_table: {os.path.basename(ktab)} {field}: {100 * flagged:.0f}% of solutions flagged"
           + (f" (>= {100 * CAL_1GC_KFIX_FLAG_FRAC:.0f}%), re-solving against {names[ref]}" if rewrite else ""))
+    outcome = f"{os.path.basename(ktab)} {field}: {100 * flagged:.0f}% of CASA solutions flagged"
     if not (rewrite or CAL_1GC_KFIX_DIAGNOSTIC):
-        return
+        return outcome + ", CASA table kept"
 
     # Calibrate with the same prior tables gaincal applied, so the delays are
     # measured on the same data. applycal also applies those tables' flags
@@ -287,12 +292,12 @@ def fix_delay_table(ms, ktab, field, refant, gaintable=(), gainfield=(), interp=
     # Re-solved vs CASA, made for every check so good CASA solves validate the method
     out_png = f"{GAINPLOTS}/kfix_{os.path.basename(ktab)}_{field}.png"
     plot_delay_comparison(out_png, names, ants, casa_delay, casa_flag, delay, good,
-                          f"{os.path.basename(ktab)} {field}: re-solved (refant {names[ref]}) "
-                          f"vs CASA (refant {', '.join(casa_ref)}), {100 * flagged:.0f}% CASA flagged")
+                          f"{os.path.basename(ktab)} {field} (refant {names[ref]}): re-solved vs CASA, "
+                          f"{100 * flagged:.0f}% CASA flagged")
     print(f"fix_delay_table: {good.sum()} of {good.size} re-solved delays pass S/N >= "
           f"{CAL_1GC_KFIX_MINSNR}; comparison plot {out_png}")
     if not rewrite:
-        return
+        return outcome + f", CASA table kept (re-solve check: {out_png})"
 
     # Keep CASA's table before touching it
     backup = f"{ktab}_bad_{field}"
@@ -313,3 +318,5 @@ def fix_delay_table(ms, ktab, field, refant, gaintable=(), gainfield=(), interp=
         tb.putcol(col, values.T)
     tb.close()
     print(f"fix_delay_table: rewrote {field} in {ktab}; original kept as {backup}")
+    return (outcome + f", REWRITTEN with delays re-solved against {names[ref]} "
+            f"({good.sum()} of {good.size} pass S/N >= {CAL_1GC_KFIX_MINSNR}); original kept as {backup}")

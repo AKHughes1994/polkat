@@ -376,6 +376,7 @@ XF_EX                = True  # Was: enable gap-filling by extrapolation into fla
 XF_EX_FRAC           = 0.2   # Was: fraction of good bandwidth to use for extrapolation
 XF_RM_ANG_MAX        = 20.0  # Was: max angular separation [deg] from XF_TARGET_POLANG for a valid RM trial solution
 XF_DELTARM_TRIALS    = [-7,7] # Was: [min, max] RM offsets (rad/m²) defining the atmospheric RM trial grid
+# --------------------------- END OF DEPRECATED ---------------------------
 
 # Reference antennas
 CAL_1GC_REF_ANT = 'auto'             # Comma-separated list to manually specify refant(s)
@@ -393,6 +394,17 @@ CAL_1GC_KFIX_FLAG_FRAC = 0.8         # Rewrite a field's K solutions with delays
 CAL_1GC_KFIX_DIAGNOSTIC = True       # Re-solve and plot the delays against CASA's for every K solve,
                                      # even when the table is not rewritten
 CAL_1GC_KFIX_MINSNR = 3.0            # Delay-spectrum S/N below which a re-solved delay is flagged
+
+# Antenna screen in 1GC_05: flag whole antennas that are robust (MAD) outliers from the
+# array; a bad pol flags the antenna. The leading refant is never flagged, only reported
+# in the 1GC summary (CAL_1GC_DONE_MARKER).
+CAL_1GC_ANTSCREEN_B0 = True          # Primary B0 bandpass level and band slope, whole observation
+CAL_1GC_ANTSCREEN_B0_NSIGMA = 5.0    # B0 outlier threshold (robust sigma)
+CAL_1GC_ANTSCREEN_TARGETS = True     # Each target per scan (tools/antenna_screen.py)
+CAL_1GC_ANTSCREEN_TARGET_NSIGMA = 10.0  # Target outlier threshold (robust sigma)
+CAL_1GC_ANTSCREEN_MAX_FRAC = 0.1     # Most antennas flagged by one check (B0, or one scan), worst first
+CAL_1GC_ANTSCREEN_NCHAN = 64         # Target channels read, evenly spaced over the band
+CAL_1GC_ANTSCREEN_UVBINS = 16        # Baseline-length bins the target amplitudes are normalised in
 
 # Field selection, IDs only at present. (Use tools/ms_info.py.)
 CAL_1GC_PRIMARY = 'auto'             # Primary calibrator field ID
