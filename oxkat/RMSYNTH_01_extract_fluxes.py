@@ -25,6 +25,7 @@ from scipy.spatial.distance import cdist
 from astropy.io import fits
 from astropy.coordinates import SkyCoord, EarthLocation, AltAz
 from astropy.time import Time
+from astropy.wcs import WCS
 import astropy.units as u
 import matplotlib
 matplotlib.use('Agg')
@@ -48,6 +49,11 @@ MFS_P_SNR_THRESH   = 10.0   # MFS: minimum P S/N to reference Q/U against P posi
 CHAN_P_SNR_THRESH  = 10.0   # CHAN: minimum P S/N to reference Q/U against P position
 MIN_FRAC_POL       = 0.003  # Minimum fractional polarisation (P/I > 0.3%) to allow P referencing
 PLIN_FREE_FIT_SNR  = 8.0    # Plin: minimum S/N for free position fitting
+
+# --- MFS Stokes I seed position (find_I_seed) --------------------------------
+SEED_SNR           = 4.0    # Stokes I pixel S/N needed to start the fit there
+SEED_SEARCH_BMAJ   = 3.0    # catalogue pixel fainter than SEED_SNR: search this many BMAJ for a peak,
+                            # and fix the fit to the catalogue position if none is found
 
 # --- Calibrator position fixing ----------------------------------------------
 # Set True to force all Stokes positions to the I position for non-target
@@ -700,8 +706,54 @@ def get_imstat_values(image, xpix, ypix, manual_rms_region = False):
     rms = imstat(rms_image, region = rms_region)['rms'][0]
 
     return [flux, xpix, ypix, rms]
-    
-    
+
+
+def find_I_seed(image, ra_deg, dec_deg, manual_rms_region = False):
+    '''
+    Choose where the MFS Stokes I fit starts:
+      1. the brightest pixel within 1 pixel of the catalogue position, if >= SEED_SNR sigma;
+      2. otherwise the brightest pixel within SEED_SEARCH_BMAJ x BMAJ, if >= SEED_SNR sigma;
+      3. otherwise nothing is detected nearby: fit with the position fixed to the catalogue.
+    Sigma is the annulus rms around the catalogue position (inner radius 5 BMAJ, so the
+    search area is never part of it).
+    Returns (cat_xpix, cat_ypix, seed_xpix, seed_ypix, fix_to_catalogue).
+    '''
+    bmaj = imhead(image, mode='get', hdkey='BMAJ')['value']
+    with fits.open(image) as hdul:
+        header = hdul[0].header
+        cat_x, cat_y = WCS(header).celestial.world_to_pixel_values(ra_deg, dec_deg)
+        cell = abs(header['CDELT2']) * 3600.0   # arcsec per pixel
+    cat_x, cat_y = float(cat_x), float(cat_y)
+    rms = get_imstat_values(image, cat_x, cat_y, manual_rms_region = manual_rms_region)[3]
+    msg(f'Stokes I seed: catalogue position at pixel ({cat_x:.1f}, {cat_y:.1f}), rms = {rms * 1e3:.4f} mJy')
+
+    # 1. At the catalogue position
+    near = imstat(image, region = f'circle[[{ra_deg}deg,{dec_deg}deg],1.0pix]')
+    near_x, near_y = near['maxpos'][0], near['maxpos'][1]
+    near_snr = near['max'][0] / rms
+    if near_snr >= SEED_SNR:
+        msg(f'  Brightest pixel within 1 pix: {near_snr:.1f} sigma (>= {SEED_SNR:g}), starting the fit at ({near_x}, {near_y})')
+        return cat_x, cat_y, near_x, near_y, False
+
+    # 2. Wider search
+    radius = SEED_SEARCH_BMAJ * bmaj
+    msg(f'  Brightest pixel within 1 pix: {near_snr:.1f} sigma (< {SEED_SNR:g}), '
+        f'searching within {SEED_SEARCH_BMAJ:g} BMAJ ({radius:.1f}")')
+    wide = imstat(image, region = f'circle[[{cat_x}pix,{cat_y}pix],{radius}arcsec]')
+    wide_x, wide_y = wide['maxpos'][0], wide['maxpos'][1]
+    wide_snr = wide['max'][0] / rms
+    offset = np.hypot(wide_x - cat_x, wide_y - cat_y) * cell
+    if wide_snr >= SEED_SNR:
+        msg(f'  Found a {wide_snr:.1f} sigma peak {offset:.1f}" ({offset / bmaj:.2f} BMAJ) from the catalogue position, '
+            f'starting the fit at ({wide_x}, {wide_y})')
+        return cat_x, cat_y, wide_x, wide_y, False
+
+    # 3. Nothing detected
+    msg(f'  WARNING: no Stokes I pixel >= {SEED_SNR:g} sigma within {SEED_SEARCH_BMAJ:g} BMAJ '
+        f'(brightest {wide_snr:.1f} sigma, {offset:.1f}" away); fitting with the position fixed to the catalogue position')
+    return cat_x, cat_y, cat_x, cat_y, True
+
+
 def check_position(fname, image, xpix, ypix, snr_thresh = 6.0, P_image = False, manual_rms_region = False, force_fix_to_I = False):
 
     '''
@@ -1279,18 +1331,20 @@ def extract_polarization_properties(src_name,
         MFS_bmin = imhead(MFS_images[0], mode='get', hdkey = 'bmin')['value']
         MFS_bpa   = imhead(MFS_images[0], mode='get', hdkey = 'bpa')['value']
 
-        # Convert the RA/DEC guess to pixel coordinates (single component)
-        region = 'circle[[{}deg,{}deg],1.0pix]'.format(src_ra, src_dec)
-        pixel_imstat = imstat(MFS_images[0], region = region)
-        src_ra_pix = pixel_imstat['maxpos'][0]
-        src_dec_pix = pixel_imstat['maxpos'][1]
-            
-        # First fit Stokes I -- use check_position to determine if position should be fixed
-        check_position(f'estimate_I_{src_name}.txt', MFS_images[0], 
-                      src_ra_pix, src_dec_pix, P_image=False, 
-                      manual_rms_region=manual_rms_region, force_fix_to_I=force_fix_to_I)
-        MFS_I_imfit = get_imfit_values(f'estimate_I_{src_name}.txt', 
-                                       MFS_images[0], src_ra_pix, src_dec_pix)
+        # Where the Stokes I fit starts (src_*_pix: the catalogue pixel)
+        src_ra_pix, src_dec_pix, seed_ra_pix, seed_dec_pix, fix_to_catalogue = \
+            find_I_seed(MFS_images[0], src_ra, src_dec, manual_rms_region=manual_rms_region)
+
+        # First fit Stokes I -- check_position decides whether the position is fitted or fixed
+        if fix_to_catalogue:
+            make_estimate(f'estimate_I_{src_name}.txt', MFS_images[0], src_ra_pix, src_dec_pix, 'xyabp',
+                          manual_rms_region=manual_rms_region)
+        else:
+            check_position(f'estimate_I_{src_name}.txt', MFS_images[0],
+                          seed_ra_pix, seed_dec_pix, P_image=False,
+                          manual_rms_region=manual_rms_region, force_fix_to_I=force_fix_to_I)
+        MFS_I_imfit = get_imfit_values(f'estimate_I_{src_name}.txt',
+                                       MFS_images[0], seed_ra_pix, seed_dec_pix)
 
         # Get component (single component only)
         component = 'component0'
