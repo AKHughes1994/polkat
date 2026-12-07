@@ -365,7 +365,8 @@ def main():
                 peel_args += ' input_model.apply_p_jones=false output.apply_p_jones_inv=false'
             peel_args += gen.quartical_uv_range(minuvm, solve_maxuvm)
             peel_call = (CONTAINER_RUNNER+QUARTICAL_CONTAINER+' ' if USE_SINGULARITY else '') + \
-                gen.generate_syscall_quartical(yaml = cfg.CAL_3GC_PEEL_YAML, myms = peel_ms, extra_args = peel_args)
+                gen.generate_syscall_quartical(yaml = cfg.CAL_3GC_PEEL_YAML, myms = peel_ms, extra_args = peel_args,
+                                               model_channels = model_nchan)
             step['syscall'] = peel_call
             steps.append(step)
             n += 1

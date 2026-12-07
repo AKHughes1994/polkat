@@ -14,7 +14,6 @@
 
 import glob
 import os.path as o
-import sys
 import yaml
 
 from oxkat import generate_jobs as gen
@@ -63,21 +62,7 @@ def find_casa_gains(ms):
     return [tab] if tab is not None else []
 
 
-def stage2_yaml_and_overrides():
-    """Stage-2 YAML and adaptive freq_interval overrides, as used by extra/setup_2GC_twostage.py."""
-    try:
-        from extra import setup_2GC_twostage as ts
-    except Exception as e:
-        print(gen.col('WARNING')+f'Could not import extra/setup_2GC_twostage.py ({e}); using CAL_2GC_YAML_STAGE2 without overrides')
-        return cfg.CAL_2GC_YAML_STAGE2, []
-    stage2_yaml = cfg.CAL_2GC_YAML_STAGE2
-    overrides = []
-    if ts.ADAPTIVE_CHANNELS and not ts.USE_CASA:
-        _, overrides, _, _ = ts.get_adaptive_freq_intervals(stage2_yaml, cfg.WSC_DMASK_CHANNELSOUT)
-    return stage2_yaml, overrides
-
-
-def qc_apply_args(qc_yaml, gain_dir, overrides, outdir, logdir):
+def qc_apply_args(qc_yaml, gain_dir, outdir, logdir):
     """QuartiCal extra args to re-apply loaded DI gains (no solve, no parang) from DATA into CORRECTED_DATA."""
     with open(qc_yaml) as f:
         qc = yaml.safe_load(f)
@@ -104,9 +89,6 @@ def qc_apply_args(qc_yaml, gain_dir, overrides, outdir, logdir):
     args += 'solver.iter_recipe=['+','.join(['0']*len(terms))+'] '   # 0 iterations: apply only, no solve
     for t in terms:
         args += f'{t}.load_from={o.join(gain_dir, t)} '      # the 2GC solutions
-    for t, _, new_fi in overrides:
-        if t in terms:
-            args += f'{t}.freq_interval={new_fi} '           # match the intervals 2GC solved with
     return args, terms, dd_terms, missing
 
 
@@ -119,7 +101,7 @@ def resolve(ms, filename_targetname, stamp, tag):
     ms = ms.rstrip('/')
     kind = ms_kind(ms)
     plan = {'mode': None, 'error': None, 'kind': kind, 'qc_dir': None, 'casa_tabs': [],
-            'qc_yaml': None, 'qc_args': None, 'terms': [], 'dd_terms': [], 'overrides': []}
+            'qc_yaml': None, 'qc_args': None, 'terms': [], 'dd_terms': []}
 
     if kind == 'peel':
         plan['error'] = f'{ms} is a peeled MS; its DATA is sky frame and cannot be returned to the feed frame'
@@ -176,15 +158,15 @@ def resolve(ms, filename_targetname, stamp, tag):
     if mode == 'quartical':
         # The YAML that solved the gains, so the same terms and intervals are re-applied
         if cfg.CAL_3GC_SELFCAL_YAML != '':
-            qc_yaml, overrides = cfg.CAL_3GC_SELFCAL_YAML, []
+            qc_yaml = cfg.CAL_3GC_SELFCAL_YAML
         elif kind == 'stage2':
-            qc_yaml, overrides = stage2_yaml_and_overrides()
+            qc_yaml = cfg.CAL_2GC_YAML_STAGE2
         else:
-            qc_yaml, overrides = cfg.CAL_2GC_YAML_STAGE1, []
+            qc_yaml = cfg.CAL_2GC_YAML_STAGE1
         outdir = cfg.GAINTABLES+f'/{tag}_'+filename_targetname+f'_{stamp}.qc/'
         logdir = cfg.LOGS+f'/{tag}_'+filename_targetname+f'_{stamp}.qc/'
-        qc_args, terms, dd_terms, missing = qc_apply_args(qc_yaml, qc_dir, overrides, outdir, logdir)
-        plan.update(qc_yaml=qc_yaml, overrides=overrides, terms=terms, dd_terms=dd_terms)
+        qc_args, terms, dd_terms, missing = qc_apply_args(qc_yaml, qc_dir, outdir, logdir)
+        plan.update(qc_yaml=qc_yaml, terms=terms, dd_terms=dd_terms)
         if qc_args is None:
             plan['mode'] = None
             plan['error'] = (f'{qc_dir} does not hold the DI terms {terms} from {o.basename(qc_yaml)} '
@@ -204,8 +186,6 @@ def print_plan(plan):
         print(gen.col('Self-calibration')+'QuartiCal')
         print(gen.col('2GC gains')+plan['qc_dir'])
         print(gen.col('Gain terms')+', '.join(plan['terms'])+f' (from {o.basename(plan["qc_yaml"])})')
-        if plan['overrides']:
-            print(gen.col('Freq intervals')+', '.join([f'{t}: {new}' for t, _, new in plan['overrides'] if t in plan['terms']]))
         if plan['dd_terms']:
             print(gen.col('WARNING')+f'DD terms {plan["dd_terms"]} are not re-applied; only DI terms are used')
     elif plan['mode'] == 'casa':
@@ -223,7 +203,8 @@ def apply_syscall(plan, ms, runner, containers, use_singularity):
         return runner + containers[name] + ' ' if use_singularity else ''
     TOOLS = cfg.TOOLS
     if plan['mode'] == 'quartical':
-        syscall  = pfx('quartical') + gen.generate_syscall_quartical(yaml = plan['qc_yaml'], myms = ms, extra_args = plan['qc_args'])
+        syscall  = pfx('quartical') + gen.generate_syscall_quartical(yaml = plan['qc_yaml'], myms = ms, extra_args = plan['qc_args'],
+                                                                     model_channels = cfg.WSC_DMASK_CHANNELSOUT)   # same safeguard as the 2GC solve, so intervals match
     elif plan['mode'] == 'casa':
         syscall  = pfx('casa') + gen.generate_syscall_casa(casascript=f'{TOOLS}/casa_apply_gains.py ms={ms} gaintables={",".join(plan["casa_tabs"])}')
     else:

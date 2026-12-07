@@ -253,10 +253,14 @@ CAL_1GC_PRIMARY_INTENT = 'BANDPASS'  # (partial) string to match for primary int
 CAL_1GC_SECONDARY_INTENT = 'PHASE'   # (partial) string to match for secondary intents
 CAL_1GC_DIAGNOSTICS = True          #  Choose if you want to make diagnostic plots of the Leakage + Phase cal
 CAL_1GC_AGGRESSIVE_FLAGS = False     #  Choose if you want to aggresively flag the visibilities -- required for high-precision polarimetry (i.e., <1%)
-CAL_1GC_RENAME_FEEDS = True # Turn true [Default] if you need switch feed naming; the SARAO Archive by default mislabels X as Y; and Y as X.  
+CAL_1GC_RENAME_FEEDS = True # Turn true [Default] if you need switch feed naming; the SARAO Archive by default mislabels X as Y; and Y as X.
+
+# Written as the last act of 1GC_05_casa_refcal.py once its gain tables are
+# confirmed on disk, with the 1GC summary notes; the CL1GC job fails if it is missing
+CAL_1GC_DONE_MARKER = GAINTABLES+'/1GC_05_complete.txt'
 
 # Pre-processing, operations applied when master MS is split to working MS
-PRE_FIELDS = ''  # Comma-separated list of fields to select from raw MS
+PRE_FIELDS = 'SwiftJ1727,J1733-1304,J1939-6342,J1331+3030'  # Comma-separated list of fields to select from raw MS
                                      # Names or IDs, do not mix, do not use spaces
 PRE_SCANS = ''                       # Comma-separated list of scans to select from raw MS
 PRE_NCHANS = 1024                    # Integer number of channels for working MS
@@ -352,6 +356,17 @@ CAL_1GC_REF_POOL = ['m060','m061','m059','m058', 'm050', 'm048', 'm062', 'm063']
 CAL_1GC_REFANT_SNR_SELECT = True     # After cal flagging, solve per-scan delay S/N on the primary
                                      # and replace CAL_1GC_REF_POOL with the 7 antennas with the
                                      # highest average S/N (m060 still pinned to front if present)
+
+# Antenna screen in 1GC_05: flag whole antennas that are robust (MAD) outliers from the
+# array; a bad pol flags the antenna. The leading refant is never flagged, only reported
+# in the 1GC summary (CAL_1GC_DONE_MARKER).
+CAL_1GC_ANTSCREEN_B0 = True          # Primary B0 bandpass level and band slope, whole observation
+CAL_1GC_ANTSCREEN_B0_NSIGMA = 5.0    # B0 outlier threshold (robust sigma)
+CAL_1GC_ANTSCREEN_TARGETS = False    # Each target per scan (tools/antenna_screen.py)
+CAL_1GC_ANTSCREEN_TARGET_NSIGMA = 10.0  # Target outlier threshold (robust sigma)
+CAL_1GC_ANTSCREEN_MAX_FRAC = 0.1     # Most antennas flagged by one check (B0, or one scan), worst first
+CAL_1GC_ANTSCREEN_NCHAN = 64         # Target channels read, evenly spaced over the band
+CAL_1GC_ANTSCREEN_UVBINS = 16        # Baseline-length bins the target amplitudes are normalised in
 
 # Field selection, IDs only at present. (Use tools/ms_info.py.)
 CAL_1GC_PRIMARY = 'auto'             # Primary calibrator field ID
@@ -532,22 +547,29 @@ CAL_1GC_LINE_FILLGAPS = 48
 # The CASA parameters (solints, min S/N) can be changed at the top of that file.
 CAL_2GC_USE_CASA = False
 
-# QuartiCal YAML configurations for the targets. Both stages are phase-only (no amplitudes).
+# Safeguard on every QuartiCal solve: each freq_interval spans at least one model channel
+# (PRE_NCHANS / model channels), and time/freq chunks are whole multiples of every
+# solution interval. Any change is printed when the jobs are generated.
+CAL_QC_SAFEGUARD = True
+
+# QuartiCal YAML configurations for the targets.
 # See the individual .yaml files and the QuartiCal docs for full parameter details.
 # Stage 1: K delay_and_offset -- per-antenna delay + phase offset, whole band, 8 integrations
 CAL_2GC_YAML_STAGE1 = DATA+'/quartical/2GC_delay.yaml'
 
-# Stage 2: G phase -- per antenna, every integration, 16-channel blocks
-CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase.yaml'
+# Stage 2: G phase per feed (every integration, 16 channels) + A amplitude shared by X and Y
+# (8 integrations, 64 channels), so amplitude self-cal cannot change Q/U/V.
+# TEMPORARY default while testing; 2GC_phase.yaml is phase only
+CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase_scalaramp.yaml'
 
 # Other templates in data/quartical/ (point either stage at one, or copy and edit):
-#   2GC_ampphase.yaml     G complex (amplitude + phase)
-#   2GC_complex.yaml      G complex
-#   2GC_complex_2x2.yaml  G diag_complex
-#   2GC_polmulti.yaml     K delay_and_offset + G complex
+#   2GC_ampphase.yaml     G complex (full 2x2 amplitude + phase), 4 integrations x 64 channels
+#   2GC_complex.yaml      G complex (full 2x2), every integration x 16 channels
+#   2GC_complex_2x2.yaml  G diag_complex (XX/YY amplitude + phase), every integration x 16 channels
+#   2GC_polmulti.yaml     K delay_and_offset + G complex, 4 integrations
 
 # Skip primary beam correction in post-processing
-SKIP_PB = False
+SKIP_PB = True
 
 # ------------------------------------------------------------------------
 #
@@ -828,9 +850,8 @@ CAL_COMBINESCAN = False
 # avoids cleaning noise into the model before self-calibration.
 WSC_CALS_BLINDMASK = WSC_AUTOMASK_BLIND * 3
 
-# Calibrator 2GC self-calibration file (extra/setup_2GC_cals.py): phase-only G solutions,
-# as the stage-2 target solve (CAL_2GC_YAML_STAGE2). Use 2GC_complex.yaml for full complex
-# (amplitude and phase) solutions.
+# Calibrator 2GC self-calibration file (extra/setup_2GC_cals.py): phase-only G solutions.
+# Use 2GC_complex.yaml for full complex (amplitude and phase) solutions.
 CAL_2GC_FILE = DATA+'/quartical/2GC_phase.yaml'
 
 # ------------------------------------------------------------------------
@@ -942,218 +963,149 @@ CAL_3GC_PEEL_YAML = DATA+'/quartical/3GC_peel.yaml' # Diagonal-only dE (directio
 
 
 # --- DDFacet/killMS routine (setups/3GC_ddf.py) ---
+# Splits <target>_ddfacet.ms, makes a DI model image, finds directions, solves DD gains
+# with killMS, then makes the final DD-corrected image.
 
-# Input MS. Leave blank to auto-select per target in the order
-# <target><CAL_3GC_PEEL_SUFFIX>.ms, <target>_stage2.ms, <target>.ms. Set a string to force
-# one MS (single-target runs), or a dict {targetname: msname} per target.
-# Wildcards (*, ?, [..]) are allowed in either form, e.g. '*_stage2.ms'.
-# If a pattern matches several MSs, those starting with the target MS name are
-# kept and then _peel, _stage2, regular priority applies; anything still
-# ambiguous is reported and the target is skipped.
-CAL_3GC_DDF_MS = ''
+# [Input and naming]
+CAL_3GC_DDF_MS = ''              # '' picks <target>_peel.ms, then _stage2.ms, then <target>.ms;
+                                 # or a path, wildcard ('*_stage2.ms') or {targetname: ms}
+CAL_3GC_DDF_SUFFIX = '_ddfacet'  # split MS: <target>_ddfacet.ms
+CAL_3GC_DDF_IMG_STEM = 'DDF'     # images: IMAGES/img_<ddfacet ms>_<stem>di (model), sc (scalar round), fj (final)
+CAL_3GC_DDF_SCALAR_FIRST = False # True adds a scalar killMS + DDFacet round before the main solve
+                                 # (only useful with KMS_POLMODE = 'IFull')
 
-# Suffix for the MS split out for DDFacet/killMS (<target>_ddfacet.ms)
-CAL_3GC_DDF_SUFFIX = '_ddfacet'
+# [Image size and memory]
+# Grid memory ~ (NPIX x PADDING)^2 x bands x Stokes, and the FFT peak is ~3x that:
+# the final IQUV pass must fit in SLURM_HIGHMEM['MEM']
+DDF_NPIX = 6000                  # pixels (DDFacet rounds to an FFT-friendly size, here 6075); smaller than 2GC
+DDF_CELL = float(str(WSC_CELLSIZE).replace('asec', ''))  # arcsec, as 2GC
+DDF_PADDING = 1.4                # facet padding (DDFacet default 1.7)
 
-# User-defined directions instead of clustering. Path to a text file of
-# directions (one 'RA DEC [name]' per line, degrees or sexagesimal; see
-# tools/dirs_to_clustercat.py). Wildcards are allowed, e.g. '*_dirs.txt', or a
-# dict {targetname: path}.
-#   ''                    PyBDSF + ClusterCat for every target
-#   path, no wildcard     used for every target; setup fails if not found
-#   wildcard pattern      per target, the match containing the target name is
-#                         used (any single match for a single-target run);
-#                         targets with no match fall back to ClusterCat
-# When a file is used, CLUSTERCAT_* below are ignored and NDIR is the number
-# of directions in the file.
-CAL_3GC_DDF_DIRS = ''
+# [Stokes and frequency bands]
+DDF_POLMODE = WSC_POL            # final image Stokes (IQUV, as 2GC); polarised CLEAN needs DDF_DECONVMODE = 'hogbom'
+DDF_NBAND = WSC_PCAL_CHANNELSOUT # final image bands (as the 2GC pcalmask image)
+DDF_NDEGRIDBAND = DDF_NBAND      # final-pass predict bands
+DDF_NBAND_MODEL = 8              # model-image bands. The model is Stokes I with a Scalar solve, DDF_POLMODE otherwise;
+                                 # with IFull raise this for high-RM fields (Q/U are straight lines between bands)
 
-# Run a scalar killMS round (and a DDFacet IQUV image with those solutions)
-# before the full-Jones solve, so the full-Jones leakage terms are solved
-# against a cleaner polarised DicoModel. Costs one extra killMS and DDFacet run.
-# False: DDFacet -> killMS full-Jones -> DDFacet (oxkat structure)
-# True:  DDFacet -> killMS scalar -> DDFacet -> killMS full-Jones -> DDFacet
-CAL_3GC_DDF_SCALAR_FIRST = False
+# [DD solve (killMS)]
+KMS_POLMODE = 'Scalar'           # Scalar (as oxkat/LoTSS): amplitude + phase, cannot absorb Q/U.
+                                 # IFull: also DD leakage, but absorbs any Q/U the model misses
+CAL_3GC_DDF_FULL_DT = 30         # main solve interval (minutes)
+CAL_3GC_DDF_FULL_NCHANSOLS = DDF_NBAND_MODEL    # main solve bands; killMS predicts the model at these, so keep 1:1
+CAL_3GC_DDF_SCALAR_DT = 5        # scalar-first round interval (minutes)
+CAL_3GC_DDF_SCALAR_NCHANSOLS = DDF_NBAND_MODEL  # scalar-first round bands, 1:1 with the model
+KMS_SOLVERTYPE = 'kafca'
+KMS_NITERKF = 9
+KMS_COVQ = 0.05
+KMS_UVMINMAX = '{:.4f},{:.4f}'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM)  # km, as the 2GC solve
+KMS_MAXFACETSIZE = 0.25
+KMS_DICOMODEL = ''
+KMS_DT = 5                       # defaults for killMS calls that set no interval of their own
+KMS_NCHANSOLS = 8
 
-# killMS solution intervals per round (dt in minutes, NChanSols per MS).
-# The full-Jones round solves 4 Jones terms per direction, so use longer
-# intervals than the scalar round to keep the leakage terms constrained.
-CAL_3GC_DDF_SCALAR_DT = 5
-CAL_3GC_DDF_SCALAR_NCHANSOLS = 8
-CAL_3GC_DDF_FULL_DT = 30
-CAL_3GC_DDF_FULL_NCHANSOLS = 4
+# [Directions]
+CAL_3GC_DDF_DIRS = ''            # '' clusters the field (PyBDSF + ClusterCat). Or a file of 'RA DEC [name]' lines
+                                 # (tools/dirs_to_clustercat.py), a wildcard per target, or {targetname: path}
+CLUSTERCAT_NDIR = 8              # number of directions
+CLUSTERCAT_CENTRALRADIUS = 0.0   # radius (deg) kept out of the clustering around the centre; 0 = none
+CLUSTERCAT_NGEN = 100            # genetic optimiser generations
+CLUSTERCAT_FLUXMIN = 0.000001    # faintest source used (Jy)
+CLUSTERCAT_NCPU = 8
+PYBDSF_THRESH_PIX = 5.0          # source finding on the apparent Stokes I model image: peak threshold (sigma)
+PYBDSF_THRESH_ISL = 3.0          # island threshold (sigma)
+PYBDSF_CATALOGTYPE = 'srl'       # ClusterCat needs 'srl' ...
+PYBDSF_CATALOGFORMAT = 'fits'    # ... in FITS
 
-# Image name stem for the 3GC_ddf products: IMAGES/img_<ddfacet ms>_<stem><round>
-CAL_3GC_DDF_IMG_STEM = 'DDF'
+# [Deconvolution and masking] (as 2GC unless noted)
+DDF_DECONVMODE = 'hogbom'
+DDF_GAIN = WSC_GAIN
+DDF_FLUXTHRESHOLD = WSC_THRESHOLD if WSC_THRESHOLD else 0.0  # 0 leaves the stop to DDF_RMSFACTOR
+DDF_RMSFACTOR = WSC_AUTOTHRESHOLD  # auto-threshold (sigma)
+DDF_CYCLEFACTOR = 0
+DDF_HOGBOM_DECONVPEAKFACTOR = round(1.0 - WSC_MGAIN, 3)  # minor cycle stops at (1 - mgain) x peak
+DDF_HOGBOM_MAXMAJORITER = 5
+DDF_HOGBOM_MAXMINORITER = WSC_NITER
+DDF_HOGBOM_POLYFITORDER = WSC_FITSPECTRALPOL  # Stokes I and V spectral polynomial order
+DDF_SSD_DECONVPEAKFACTOR = 0.001 # SSD settings, used with DDF_DECONVMODE = 'SSD'
+DDF_SSD_MAXMAJORITER = 3
+DDF_SSD_MAXMINORITER = 120000
+DDF_SSD_ENLARGEDATA = 0
+DDF_MASK = 'auto'                # 'auto' automasks; 'fits' uses the first *.mask.fits here; or a FITS mask path
+DDF_MASKSIGMA = WSC_AUTOMASK     # automask threshold (sigma)
 
+# [Weighting and UV range] (as 2GC; the inner Tukey taper has no DDFacet equivalent)
+DDF_WEIGHTMODE = _3GC_WEIGHTMODE
+DDF_ROBUST = _3GC_ROBUST
+DDF_MFSWEIGHT = int(WSC_MFWEIGHT)  # 1 grids all channels onto one uv grid
+DDF_UVRANGEKM = '[{:.4f},{:.4f}]'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM)  # 2GC metre cuts, in km
+# DDF_NW = 100                   # raise for strong off-axis sources
 
-# --- DDFacet ---
-
-# [Data]
-DDF_DDID = 'D*'
-DDF_FIELD = 'F0'
-DDF_COLNAME = 'CORRECTED_DATA'
-DDF_CHUNKHOURS = 0.5 # keeps the /dev/shm visibility buffer bounded (DDFacet default 0 loads the whole track)
-DDF_DATASORT = 1
-# [Selection]
-DDF_UVRANGEKM = '[{:.4f},{:.4f}]'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM) # as 2GC WSC_MINUV_M/WSC_MAXUV_M in km (wavelength cuts converted at the band centre)
-# [Predict]
-DDF_PREDICTCOLNAME = '' # MODEL_DATA or leave empty to disable predict
-DDF_INITDICOMODEL = ''
-# [Output]
-DDF_OUTPUTALSO = 'oenNS'
-DDF_OUTPUTIMAGES = 'DdPMmRrIikz' # add 'A' to re-include spectral index map
-DDF_OUTPUTCUBES = 'MmRi' # output intrinsic and apparent resid and model cubes
-# [RIME]
-DDF_POLMODE = WSC_POL # as 2GC; I|IQ|IU|IV|IQU|IQUV, polarised CLEAN needs DDF_DECONVMODE = 'hogbom'
-# [Image]
-DDF_NPIX = WSC_IMSIZE # as 2GC; DDFacet uses the nearest odd size of the form 3^b 5^c 7^d (x11 or x13), e.g. 8500 -> 8505
-DDF_CELL = float(str(WSC_CELLSIZE).replace('asec', '')) # as 2GC, arcsec, including the band modifiers
 # [Facets]
-DDF_DIAMMAX = 0.25
-DDF_DIAMMIN = 0.05
-DDF_NFACETS = 4 # crank this up (32?) to get better beam resolution if FITS beam is used
+DDF_DIAMMAX = 0.25               # largest facet (deg)
+DDF_DIAMMIN = 0.05               # smallest facet (deg)
+DDF_NFACETS = 4                  # raise (e.g. 32) for finer beam sampling with a FITS beam
 DDF_PSFOVERSIZE = 1.5
-DDF_PADDING = 1.7 # DDFacet default; grid memory scales with padding^2. Raise (e.g. 3.0) only for many small square facets
-# [Weight]
-DDF_WEIGHTMODE = _3GC_WEIGHTMODE # as 2GC WSC_WEIGHT
-DDF_ROBUST = _3GC_ROBUST         # as 2GC WSC_WEIGHT
-DDF_MFSWEIGHT = int(WSC_MFWEIGHT) # as 2GC; 1 bins all channels onto one uv grid
-# The 2GC inner Tukey taper (WSC_TUKEYTAPER) has no exact DDFacet equivalent and is not applied
-# [Convolution Functions]
-# DDF_NW = 100 # Increase for strong off-axis sources
-# [Comp]
-DDF_SPARSIFICATION = '0' # off; e.g. '100,30,10' grids 1/100 of the visibilities on major cycle 1, 1/30 on cycle 2,
-                         # 1/10 on cycle 3, all of them afterwards. Applies to every pass except the first (see below)
-DDF_FIRST_SPARSIFICATION = '0' # sparsification for the first, DI-only DDFacet pass of 3GC_ddf (DDCMA) only;
-                               # e.g. '100,30,10' speeds up the initial model build. Off by default
-DDF_RANDOMSEED = 42 # --Misc-RandomSeed, passed whenever sparsification is on so the random subsets are reproducible
-DDF_GRIDDECORR = 0.02   # maximum BDA decorrelation when gridding (DDFacet default); lower is slower
-DDF_DEGRIDDECORR = 0.02 # maximum BDA decorrelation when degridding (DDFacet default); lower is slower
-# [Parallel]
-DDF_NCPU = 8
-DDF_AFFINITY = 'disable' # 'disable' on shared nodes; 1 to pin workers when the job has the whole node
-# [Cache]
-DDF_CACHERESET = 0
-DDF_CACHEDIR = '.' # point at fast node-local scratch if available; a cache on NFS is slow
-DDF_CACHEHMP = 1
-DDF_CACHEWISDOM = '' # FFTW wisdom directory; blank uses <DDF_CACHEDIR>/fftw_wisdom
-# [Beam]
-DDF_BEAM = '' # specify beam cube of the form: meerkat_pb_jones_cube_95channels_$(xy)_$(reim).fits
-DDF_BEAMNBAND= 10
+
+# [Beam and parallactic angle]
+DDF_BEAM = ''                    # '' = unity beam (parang rotation only); or a FITS beam pattern, e.g.
+                                 # meerkat_pb_jones_cube_95channels_$(xy)_$(reim).fits
+DDF_BEAMNBAND = 10
 DDF_DTBEAMMIN = 1
 DDF_FITSPARANGLEINCDEG = 0.5
 DDF_BEAMCENTRENORM = True
 DDF_FEEDSWAP = 1
 DDF_BEAMSMOOTH = False
-DDF_FEEDANGLE = 0.0 # deg added to the parallactic angle when DDFacet/killMS rotate feed-frame data.
-                    # Must match RECEPTOR_ANGLE in ::FEED, which 1GC_02_zero_feed.py sets to 0,
-                    # so CASA, QuartiCal and DDFacet/killMS all rotate by the parallactic angle alone
-DDF_FLIPHANDS = 0   # 0: the X/Y feed flip was already applied at 1GC; do not flip again
-# [Freq]
-DDF_NBAND = WSC_PCAL_CHANNELSOUT        # final 3GC_ddf image, as the 2GC pcalmask image; memory scales with NBand x facets
-DDF_NBAND_MODEL = WSC_DMASK_CHANNELSOUT # model-building passes (DDCMA, DDISC), as the 2GC datamask image.
-                                        # The Q/U model is piecewise linear between bands, so fewer bands
-                                        # depolarise high-RM sources in the model the full-Jones solve uses.
-                                        # If this differs from DDF_NBAND the final pass cleans from scratch,
-                                        # since a DicoModel's Q/U terms are tied to its band count
-DDF_NDEGRIDBAND = DDF_NBAND
-# [DDESolutions]
-DDF_DDSOLS = ''
-DDF_DDMODEGRID = 'AP'
-DDF_DDMODEDEGRID = 'AP'
-# [Deconv]
-DDF_GAIN = WSC_GAIN # as 2GC
-DDF_FLUXTHRESHOLD = WSC_THRESHOLD if WSC_THRESHOLD else 0.0 # as 2GC; 0 leaves the stop to DDF_RMSFACTOR
-DDF_CYCLEFACTOR = 0
-DDF_RMSFACTOR = WSC_AUTOTHRESHOLD # as 2GC auto-threshold (sigma)
-DDF_DECONVMODE = 'hogbom'
-DDF_SSD_DECONVPEAKFACTOR = 0.001
-DDF_SSD_MAXMAJORITER = 3
-DDF_SSD_MAXMINORITER = 120000
-DDF_SSD_ENLARGEDATA = 0
-DDF_HOGBOM_DECONVPEAKFACTOR = round(1.0 - WSC_MGAIN, 3) # as 2GC major-cycle gain (minor cycle stops at (1 - mgain) x peak)
-DDF_HOGBOM_MAXMAJORITER = 5
-DDF_HOGBOM_MAXMINORITER = WSC_NITER # as 2GC
-DDF_HOGBOM_POLYFITORDER = WSC_FITSPECTRALPOL # as 2GC
-# [Mask]
-DDF_MASK = 'auto' # 'auto' enables automasking
-                  # 'fits' uses the first *.mask.fits in the current folder
-                  # otherwise pass a filename to use a specific FITS image
-DDF_MASKSIGMA = WSC_AUTOMASK # as 2GC auto-mask (sigma)
-# [Misc]
-DDF_CONSERVEMEMORY = 1
-
-
-# --- PyBDSF (3GC_ddf: source finding for direction clustering) ---
-#
-# Runs on the Stokes I plane of the apparent-flux restored image from the
-# first DDFacet pass. Apparent flux is what sets which sources dominate the
-# direction-dependent errors, so the catalogue is not primary beam corrected.
-# adaptive_rms_box=True is always on (generate_syscall_pybdsf).
-# Output catalogue is <image>.srl.fits, passed to ClusterCat.
-
-PYBDSF_THRESH_PIX = 5.0       # island peak threshold (sigma above local rms)
-PYBDSF_THRESH_ISL = 3.0       # island boundary threshold (sigma)
-PYBDSF_CATALOGTYPE = 'srl'    # 'srl' (sources) or 'gaul' (Gaussians); ClusterCat expects srl
-PYBDSF_CATALOGFORMAT = 'fits' # ClusterCat reads the FITS catalogue
-
-
-# --- ClusterCat (3GC_ddf: tessellate the field into DD directions) ---
-#
-# ClusterCat.py (bundled with DDFacet) groups the PyBDSF sources into
-# CLUSTERCAT_NDIR clusters weighted by flux, and writes the cluster centres to
-# <catalogue>.<NDIR>.dirs.ClusterCat.npy. That file is the killMS --NodesFile
-# (one solution per cluster) and DDFacet's --Facets-CatNodes, so the imaging
-# facets are the same Voronoi tessels the solutions were made for.
-#
-# More directions resolve the DDEs better but leave fewer source photons per
-# direction; for a full-Jones solve the off-diagonal terms need a polarised
-# source in each tessel, so keep NDIR modest.
-
-CLUSTERCAT_NDIR = 8               # number of directions (clusters / tessels)
-CLUSTERCAT_CENTRALRADIUS = 0.0    # radius (deg) of a central polygon kept out of the clustering ('central radius to avoid'); 0 disables
-CLUSTERCAT_NGEN = 100             # generations of the genetic clustering optimiser
-CLUSTERCAT_FLUXMIN = 0.000001     # minimum source flux (Jy) included in the clustering
-CLUSTERCAT_NCPU = 8               # CPUs for ClusterCat
-
-
-# --- killMS ---
-
-# [VisData]
-KMS_TCHUNK = 0.5
-KMS_INCOL = 'CORRECTED_DATA'
-KMS_OUTCOL = 'MODEL_DATA'
-# [Beam]
-KMS_BEAM = DDF_BEAM # must match DDFacet
+DDF_FEEDANGLE = 0.0              # deg added to the parallactic angle; 0 to match RECEPTOR_ANGLE = 0 set at 1GC
+DDF_FLIPHANDS = 0                # 0: the X/Y feed flip was already applied at 1GC
+KMS_BEAM = DDF_BEAM              # killMS uses the same beam and rotation as DDFacet
 KMS_BEAMAT = 'Facet'
 KMS_DTBEAMMIN = DDF_DTBEAMMIN
 KMS_CENTRENORM = 1
 KMS_NCHANBEAMPERMS = 95
 KMS_FITSPARANGLEINCDEG = DDF_FITSPARANGLEINCDEG
 KMS_FITSFEEDSWAP = DDF_FEEDSWAP
-# [ImageSkyModel]
-KMS_DICOMODEL = ''
-KMS_MAXFACETSIZE = 0.25
-# [DataSelection]
-KMS_UVMINMAX = '{:.4f},{:.4f}'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM) # km; same UV range as the 2GC self-calibration solve
+KMS_FEEDANGLE = DDF_FEEDANGLE
+KMS_FLIPHANDS = DDF_FLIPHANDS
+
+# [Data and columns]
+DDF_COLNAME = 'CORRECTED_DATA'
+DDF_DDID = 'D*'
+DDF_FIELD = 'F0'
+DDF_PREDICTCOLNAME = ''          # MODEL_DATA to write the predict; '' to skip
+DDF_INITDICOMODEL = ''
+DDF_DDSOLS = ''
+DDF_DDMODEGRID = 'AP'
+DDF_DDMODEDEGRID = 'AP'
+KMS_INCOL = 'CORRECTED_DATA'
+KMS_OUTCOL = 'MODEL_DATA'
 KMS_FIELDID = 0
 KMS_DDID = 0
-# [Actions]
+
+# [Output products]
+DDF_OUTPUTALSO = 'oenNS'
+DDF_OUTPUTIMAGES = 'DdPMmRrIikz' # add 'A' for a spectral index map
+DDF_OUTPUTCUBES = 'MmRi'         # model and residual cubes, intrinsic and apparent
+
+# [Performance]
+DDF_NCPU = 8
+DDF_AFFINITY = 'disable'         # 'disable' on shared nodes; 1 to pin workers with a whole node
+DDF_CHUNKHOURS = 0.5             # visibility chunk (hours); bounds the /dev/shm buffer
+DDF_DATASORT = 1
+DDF_CONSERVEMEMORY = 1
+DDF_SPARSIFICATION = '0'         # e.g. '100,30,10' grids 1/100, 1/30, 1/10 of the data on major cycles 1-3
+DDF_FIRST_SPARSIFICATION = '0'   # the same, for the first (DI model) pass only
+DDF_RANDOMSEED = 42              # makes sparsification reproducible
+DDF_GRIDDECORR = 0.02            # max BDA decorrelation when gridding; lower is slower
+DDF_DEGRIDDECORR = 0.02          # max BDA decorrelation when degridding; lower is slower
+DDF_CACHEDIR = '.'               # fast node-local scratch if available; NFS is slow
+DDF_CACHERESET = 0
+DDF_CACHEHMP = 1
+DDF_CACHEWISDOM = ''             # FFTW wisdom directory; '' uses <DDF_CACHEDIR>/fftw_wisdom
 KMS_NCPU = 16
+KMS_TCHUNK = 0.5
 KMS_DOBAR = 0
 KMS_DEBUGPDB = 0
-# [Solvers]
-KMS_SOLVERTYPE = 'kafca'
-KMS_DT = 5
-KMS_NCHANSOLS = 8
-# [KAFCA]
-KMS_NITERKF = 9
-KMS_COVQ = 0.05
-# [Solvers] polarisation
-KMS_POLMODE = 'IFull' # Scalar|IDiag|IFull
-KMS_FEEDANGLE = DDF_FEEDANGLE # must match DDFacet
-KMS_FLIPHANDS = DDF_FLIPHANDS
 
 # ------------------------------------------------------------------------
 #

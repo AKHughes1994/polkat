@@ -3,13 +3,11 @@
 # fraser.cowie@physics.ox.a.uk
 
 import json
-import math
 import os
 import os.path as o
 import glob
 import re
 import sys
-import yaml
 sys.path.append(o.abspath(o.join(o.dirname(sys.modules[__name__].__file__), "..")))
 
 from oxkat import generate_jobs as gen
@@ -17,30 +15,6 @@ from oxkat import config as cfg
 
 
 SET_REFANT        = True
-ADAPTIVE_CHANNELS = True
-
-
-def get_adaptive_freq_intervals(yaml_path, n_model_channels):
-    """Parse a QuartiCal YAML and return (ratio, overrides, zeros, ok) where:
-      overrides — list of (term, original_fi, new_fi) for terms that need coarsening
-      zeros     — list of term names with freq_interval=0 (whole-band, left alone)
-      ok        — list of (term, fi) already at or above ratio (no change needed)
-    ratio = ceil(PRE_NCHANS / n_model_channels)."""
-    ratio = math.ceil(cfg.PRE_NCHANS / n_model_channels)
-    overrides = []
-    zeros = []
-    ok = []
-    with open(yaml_path) as f:
-        qc = yaml.safe_load(f)
-    for term in qc.get('solver', {}).get('terms', []):
-        fi = int(str(qc.get(term, {}).get('freq_interval', 0)).strip())
-        if fi == 0:
-            zeros.append(term)
-        elif fi < ratio:
-            overrides.append((term, fi, ratio))
-        else:
-            ok.append((term, fi))
-    return ratio, overrides, zeros, ok
 
 
 def main():
@@ -197,15 +171,6 @@ def main():
     # ------------------------------------------------------------------------------
     # Build steps for each calibrator MS
     # ------------------------------------------------------------------------------
-
-    freq_int_overrides = []
-    if ADAPTIVE_CHANNELS:
-        ratio, freq_int_overrides, zeros, ok = get_adaptive_freq_intervals(cfg.CAL_2GC_FILE, cfg.WSC_CAL_CHANNELSOUT)
-        yaml_name = o.basename(cfg.CAL_2GC_FILE)
-        parts  = [f'{t}: 0 (all channels)'  for t in zeros]
-        parts += [f'{t}: {old}→{new}'        for t, old, new in freq_int_overrides]
-        parts += [f'{t}: {fi} (no change)'   for t, fi in ok]
-        print(gen.col('Adaptive Channels')+f'{yaml_name} | ratio {ratio} — '+', '.join(parts))
 
     stamp      = gen.timenow()
     all_steps  = []   # list of (steps, kill_file, label)
@@ -377,15 +342,14 @@ def main():
         extra_args  = f'output.gain_directory={gain_outdir} output.log_directory={log_outdir}'
         if ref_ant_arg is not None:
             extra_args += f' solver.reference_antenna={ref_ant_arg}'
-        for term, _, new_fi in freq_int_overrides:
-            extra_args += f' {term}.freq_interval={new_fi}'
         if not cfg.CAL_1GC_APPLYPARANG:
             extra_args += ' output.apply_p_jones_inv=true'
         extra_args += gen.quartical_uv_range()
         syscall += gen.generate_syscall_quartical(
-            yaml       = cfg.CAL_2GC_FILE,
-            myms       = calms,
-            extra_args = extra_args)
+            yaml           = cfg.CAL_2GC_FILE,
+            myms           = calms,
+            extra_args     = extra_args,
+            model_channels = cfg.WSC_CAL_CHANNELSOUT)
         step['syscall'] = syscall
         steps.append(step)
         n += 1
@@ -396,11 +360,10 @@ def main():
             fallback_extra = f'output.gain_directory={gain_outdir} output.log_directory={log_outdir}'
             if ref_ant_arg is not None:
                 fallback_extra += f' solver.reference_antenna={ref_ant_arg}'
-            for term, _, new_fi in freq_int_overrides:
-                fallback_extra += f' {term}.freq_interval={new_fi}'
             fallback_extra += gen.quartical_uv_range()
             fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
-                gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_FILE, myms=calms, extra_args=fallback_extra)
+                gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_FILE, myms=calms, extra_args=fallback_extra,
+                                               model_channels=cfg.WSC_CAL_CHANNELSOUT)
 
             step = {}
             step['step']       = n

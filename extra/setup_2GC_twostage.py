@@ -4,10 +4,8 @@
 
 import glob
 import json
-import math
 import os.path as o
 import sys
-import yaml
 sys.path.append(o.abspath(o.join(o.dirname(sys.modules[__name__].__file__), "..")))
 
 
@@ -16,7 +14,6 @@ from oxkat import config as cfg
 
 
 SET_REFANT       = True
-ADAPTIVE_CHANNELS = True
 
 # Never True when CAL_1GC_APPLYPARANG is True — 1GC already puts CORRECTED_DATA
 # in the sky frame, so re-applying parang here would double-correct it.
@@ -30,29 +27,6 @@ USE_CASA = cfg.CAL_2GC_USE_CASA
 CASA_SOLVE_PARANG = PARANGMODEL
 CASA_APPLY_PARANG_STAGE1 = False
 CASA_APPLY_PARANG_STAGE2 = not cfg.CAL_1GC_APPLYPARANG
-
-
-def get_adaptive_freq_intervals(yaml_path, n_model_channels):
-    """Parse a QuartiCal YAML and return (ratio, overrides, zeros, ok) where:
-      overrides — list of (term, original_fi, new_fi) for terms that need coarsening
-      zeros     — list of term names with freq_interval=0 (whole-band, left alone)
-      ok        — list of (term, fi) already at or above ratio (no change needed)
-    ratio = ceil(PRE_NCHANS / n_model_channels)."""
-    ratio = math.ceil(cfg.PRE_NCHANS / n_model_channels)
-    overrides = []
-    zeros = []
-    ok = []
-    with open(yaml_path) as f:
-        qc = yaml.safe_load(f)
-    for term in qc.get('solver', {}).get('terms', []):
-        fi = int(str(qc.get(term, {}).get('freq_interval', 0)).strip())
-        if fi == 0:
-            zeros.append(term)
-        elif fi < ratio:
-            overrides.append((term, fi, ratio))
-        else:
-            ok.append((term, fi))
-    return ratio, overrides, zeros, ok
 
 
 def main():
@@ -153,20 +127,6 @@ def main():
     #
     # ------------------------------------------------------------------------------
 
-
-    freq_int_overrides_stage1 = []
-    freq_int_overrides_stage2 = []
-    if ADAPTIVE_CHANNELS and not USE_CASA:
-        ratio1, freq_int_overrides_stage1, zeros1, ok1 = get_adaptive_freq_intervals(cfg.CAL_2GC_YAML_STAGE1, cfg.WSC_DMASK_CHANNELSOUT)
-        ratio2, freq_int_overrides_stage2, zeros2, ok2 = get_adaptive_freq_intervals(cfg.CAL_2GC_YAML_STAGE2, cfg.WSC_DMASK_CHANNELSOUT)
-        for label, yaml_name, ratio, overrides, zeros, ok in [
-                ('Adaptive Chan (S1)', o.basename(cfg.CAL_2GC_YAML_STAGE1), ratio1, freq_int_overrides_stage1, zeros1, ok1),
-                ('Adaptive Chan (S2)', o.basename(cfg.CAL_2GC_YAML_STAGE2), ratio2, freq_int_overrides_stage2, zeros2, ok2)]:
-            parts = []
-            parts += [f'{t}: 0 (all channels)'   for t in zeros]
-            parts += [f'{t}: {old}→{new}'         for t, old, new in overrides]
-            parts += [f'{t}: {fi} (no change)'    for t, fi in ok]
-            print(gen.col(label)+f'{yaml_name} | ratio {ratio} — '+', '.join(parts))
 
     target_steps = []
     codes = []
@@ -408,12 +368,11 @@ def main():
                     extra_args += ' input_model.apply_p_jones=true'
                 if ref_ant_arg is not None:
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
-                for term, _, new_fi in freq_int_overrides_stage1:
-                    extra_args += f' {term}.freq_interval={new_fi}'
                 extra_args += gen.quartical_uv_range(minuvm)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE1,
                         myms = myms,
-                        extra_args = extra_args)
+                        extra_args = extra_args,
+                        model_channels = cfg.WSC_DMASK_CHANNELSOUT)
             step['syscall'] = syscall
             steps.append(step)
             n += 1
@@ -530,8 +489,6 @@ def main():
                 extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
                 if ref_ant_arg is not None:
                     extra_args += f' solver.reference_antenna={ref_ant_arg}'
-                for term, _, new_fi in freq_int_overrides_stage2:
-                    extra_args += f' {term}.freq_interval={new_fi}'
                 if PARANGMODEL:
                     # Forward-rotate the model to match feed-frame DATA.
                     extra_args += ' input_model.apply_p_jones=true'
@@ -541,7 +498,8 @@ def main():
                 extra_args += gen.quartical_uv_range(minuvm)
                 syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE2,
                         myms = stage2_ms,
-                        extra_args = extra_args)
+                        extra_args = extra_args,
+                        model_channels = cfg.WSC_DMASK_CHANNELSOUT)
             step['syscall'] = syscall
             steps.append(step)
             n += 1
@@ -552,7 +510,8 @@ def main():
                 fallback_extra_args = f'output.gain_directory={gain_outdir_stage2} output.log_directory={log_outdir_stage2}'
                 fallback_extra_args += gen.quartical_uv_range(minuvm)
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
-                    gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE2, myms=stage2_ms, extra_args=fallback_extra_args)
+                    gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE2, myms=stage2_ms, extra_args=fallback_extra_args,
+                                                   model_channels=cfg.WSC_DMASK_CHANNELSOUT)
 
                 step = {}
                 step['step'] = n

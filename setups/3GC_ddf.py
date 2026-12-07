@@ -189,6 +189,9 @@ def main():
         print(gen.col('WARNING')+f'KMS_POLMODE = {cfg.KMS_POLMODE} with a Stokes I only DicoModel (DDF_POLMODE = I):')
         print(gen.col()+'the leakage terms will absorb real Q/U. Use DDF_POLMODE = IQUV for full-Jones solves.')
 
+    # A scalar solve cannot use Q/U, so the model passes image Stokes I only
+    model_polmode = 'I' if cfg.KMS_POLMODE == 'Scalar' else cfg.DDF_POLMODE
+
     ddf_ncpu = int(cfg.SLURM_HIGHMEM['CPUS'])
     stem = cfg.CAL_3GC_DDF_IMG_STEM
 
@@ -368,14 +371,16 @@ def main():
 
         step = {}
         step['step'] = n
-        step['comment'] = f'DDFacet {cfg.DDF_POLMODE} masked deconvolution of CORRECTED_DATA of {ddf_ms} (no DD solutions)'
+        step['comment'] = f'DDFacet {model_polmode} masked deconvolution of CORRECTED_DATA of {ddf_ms} (no DD solutions)'
         step['dependency'] = n - 1 if n > 0 else None
         step['id'] = 'DDCMA'+code
         step['slurm_config'] = cfg.SLURM_HIGHMEM
         step['pbs_config'] = cfg.PBS_WSCLEAN
         step['syscall'] = with_cleanshm(ddf_pfx, gen.generate_syscall_ddfacet(mspattern = ddf_ms,
                     imgname = img_di,
+                    polmode = model_polmode,
                     nband = cfg.DDF_NBAND_MODEL,
+                    ndegridband = cfg.DDF_NBAND_MODEL,
                     outputcubes = '',
                     sparsification = cfg.DDF_FIRST_SPARSIFICATION,
                     **ddf_common))
@@ -437,14 +442,16 @@ def main():
 
             step = {}
             step['step'] = n
-            step['comment'] = f'DDFacet {cfg.DDF_POLMODE} deconvolution of {ddf_ms} applying the scalar killMS solutions'
+            step['comment'] = f'DDFacet {model_polmode} deconvolution of {ddf_ms} applying the scalar killMS solutions'
             step['dependency'] = n - 1
             step['id'] = 'DDISC'+code
             step['slurm_config'] = cfg.SLURM_HIGHMEM
             step['pbs_config'] = cfg.PBS_WSCLEAN
             step['syscall'] = with_cleanshm(ddf_pfx, gen.generate_syscall_ddfacet(mspattern = ddf_ms,
                         imgname = img_sc,
+                        polmode = model_polmode,
                         nband = cfg.DDF_NBAND_MODEL,
+                        ndegridband = cfg.DDF_NBAND_MODEL,
                         initdicomodel = img_di+'.DicoModel',
                         ddsols = sols_sc,
                         catnodes = nodes_file,
@@ -487,16 +494,22 @@ def main():
         step['pbs_config'] = cfg.PBS_WSCLEAN
         step['syscall'] = with_cleanshm(ddf_pfx, gen.generate_syscall_ddfacet(mspattern = ddf_ms,
                     imgname = img_fj,
-                    initdicomodel = model_img+'.DicoModel' if cfg.DDF_NBAND_MODEL == cfg.DDF_NBAND else '',
+                    initdicomodel = model_img+'.DicoModel' if (cfg.DDF_NBAND_MODEL, model_polmode) == (cfg.DDF_NBAND, cfg.DDF_POLMODE) else '',
                     ddsols = sols_fj,
                     catnodes = nodes_file,
                     **ddf_common))
         steps.append(step)
         n += 1
 
-        print(gen.col('DDF bands')+f'model passes {cfg.DDF_NBAND_MODEL} (WSC_DMASK_CHANNELSOUT), final image {cfg.DDF_NBAND} (WSC_PCAL_CHANNELSOUT)')
-        if cfg.DDF_NBAND_MODEL != cfg.DDF_NBAND:
-            print(gen.col('NOTE')+'band counts differ, so the final pass cleans from scratch instead of starting from the model DicoModel')
+        print(gen.col('DDF model')+f'{model_polmode}, {cfg.DDF_NBAND_MODEL} bands (model passes; killMS {cfg.KMS_POLMODE})')
+        print(gen.col('DDF final')+f'{cfg.DDF_POLMODE}, {cfg.DDF_NBAND} bands')
+        kms_bands = [cfg.CAL_3GC_DDF_FULL_NCHANSOLS] + ([cfg.CAL_3GC_DDF_SCALAR_NCHANSOLS] if cfg.CAL_3GC_DDF_SCALAR_FIRST else [])
+        print(gen.col('killMS bands')+f'{kms_bands[0]} (model predicted and gains solved per band)')
+        if any(b != cfg.DDF_NBAND_MODEL for b in kms_bands):
+            print(gen.col('WARNING')+f'killMS NChanSols {kms_bands} differs from DDF_NBAND_MODEL {cfg.DDF_NBAND_MODEL}: '
+                  'killMS predicts the model at NChanSols frequencies, not at the bands DDFacet imaged')
+        if (cfg.DDF_NBAND_MODEL, model_polmode) != (cfg.DDF_NBAND, cfg.DDF_POLMODE):
+            print(gen.col('NOTE')+'model and final passes differ in bands or Stokes, so the final pass cleans from scratch')
         print(gen.col('Final image')+img_fj)
 
 

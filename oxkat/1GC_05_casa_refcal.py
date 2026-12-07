@@ -50,6 +50,7 @@ import time
 import datetime
 import subprocess
 import sys
+import warnings
 import numpy as np
 
 # Flush immediately for better logging
@@ -90,6 +91,37 @@ if CAL_1GC_AMP_FROM_PRIMARY:
 def amp_field(field):
     """Field whose amplitude (G) solutions are applied to `field`."""
     return bpcal_name if CAL_1GC_AMP_FROM_PRIMARY else field
+
+def stamp():
+    return str(datetime.datetime.now()).replace(' ','-').replace(':','-').split('.')[0]
+
+
+# ------- Decision log: one line per choice this script makes, without the CASA output
+
+DECISION_LOG = LOGS + '/1GC_05_decisions_' + stamp() + '.log'
+
+def decide(line):
+    """Print a decision and append it to DECISION_LOG."""
+    print(f'1GC DECISION: {line}')
+    os.makedirs(LOGS, exist_ok=True)
+    with open(DECISION_LOG, 'a') as log:
+        log.write(f'{stamp()}  {line}\n')
+
+SUMMARY_NOTES = []   # flags, refant changes, failures and warnings, also written to CAL_1GC_DONE_MARKER
+
+def summary_note(line):
+    SUMMARY_NOTES.append(line)
+    decide(line)
+
+decide(f'MS {myms}, band {band}, refant {ref_ant} (leading {str(ref_ant).split(",")[0]})')
+decide(f'Primary {bpcal_name} ({primary_tag}), polarisation angle calibrator {pacal_name or "none"}, '
+       f'secondaries {", ".join(pcal_names) or "none"}')
+for _t, _c, _a in zip(targets, target_cal_map, target_amp_cal_map):
+    decide(f'Target {_t}: delays and phases from {_c}, amplitudes from {_a}')
+if PRE_FIELDS != '':
+    decide(f'Fields restricted by PRE_FIELDS = {PRE_FIELDS}')
+if CAL_1GC_REPLACE_SECONDARY_WITH_PRIMARY and CAL_1GC_BAD_SECONDARIES:
+    decide(f'Bad secondaries {", ".join(CAL_1GC_BAD_SECONDARIES)}: their targets take {replaced_what} from the primary')
 
 
 # ---------------------------------------------------------------------------- #
@@ -145,7 +177,7 @@ TARGET_VIS_EXTEND_FLAGNEARFREQ = False  # mode='extend' flagnearfreq
 
 # B0/B bandpass table (CPARAM) rflag/tfcrop thresholds
 BPCAL_CPARAM_RFLAG_TIMEDEVSCALE = 5.0   # rflag threshold (sigma), time direction
-BPCAL_CPARAM_RFLAG_FREQDEVSCALE = 7.0 if band == 'L' else 5.0   # rflag threshold (sigma), freq direction
+BPCAL_CPARAM_RFLAG_FREQDEVSCALE = 7.0 if band == 'L' else 5.0   # rflag threshold (sigma), freq direction; 7.0 in L-band is the critical one, lower overflags the bandpass
 BPCAL_CPARAM_TFCROP_TIMECUTOFF  = 4.0   # tfcrop threshold (sigma), time direction
 BPCAL_CPARAM_TFCROP_FREQCUTOFF  = 3.0   # tfcrop threshold (sigma), freq direction
 BPCAL_CPARAM_TFCROP_MAXNPIECES  = 7     # tfcrop maxnpieces, amplitude pass
@@ -230,9 +262,10 @@ BASED_FLAGGER_ALL_FIELDS = list(dict.fromkeys(
     [bpcal_name] + ([pacal_name] if pacal_name != '' else []) + pcal_names + targets))
 BASED_FLAGGER_ALL_FIELDS_ARG = based_flag_fields_arg(BASED_FLAGGER_ALL_FIELDS)
 
-def apply_based_flags(myms, inpfile, label, returncode=0):
+def apply_based_flags(myms, inpfile, label, returncode=0, tool='BASED flagger'):
     """
-    Apply a basedflagger flag list, reporting the before/after flag fraction.
+    Apply a basedflagger (or antenna screen) flag list, reporting the
+    before/after flag fraction. `tool` names the flagger in the messages.
 
     A calibrator's flag commands select its own scans plus the scans of the
     other fields its flags are passed on to, so they remove more than the field they were
@@ -247,20 +280,20 @@ def apply_based_flags(myms, inpfile, label, returncode=0):
     field with nothing to flag as well as what a failed run leaves behind.
     """
     if returncode != 0:
-        print(f'WARNING: BASED flagger [{label}]: exited with status {returncode} '
-              f'-- no flags applied from {inpfile}')
+        decide(f'WARNING: {tool} [{label}]: exited with status {returncode} '
+               f'-- no flags applied from {inpfile}')
         return
 
     if not os.path.isfile(inpfile):
-        print(f'WARNING: BASED flagger [{label}]: {inpfile} not found '
-              f'-- no flags applied')
+        decide(f'WARNING: {tool} [{label}]: {inpfile} not found '
+               f'-- no flags applied')
         return
 
     with open(inpfile) as f:
         n_commands = sum(1 for line in f
                          if line.strip() and not line.lstrip().startswith('#'))
     if n_commands == 0:
-        print(f'BASED flagger [{label}]: no baselines flagged ({inpfile} is empty)')
+        decide(f'{tool} [{label}]: nothing flagged ({inpfile} is empty)')
         return
 
     before = flagdata(vis=myms, mode='summary')
@@ -270,12 +303,12 @@ def apply_based_flags(myms, inpfile, label, returncode=0):
     try:
         f0 = before['flagged'] / before['total']
         f1 = after['flagged'] / after['total']
-        print(f'BASED flagger [{label}]: flagged {f0:.4%} -> {f1:.4%} '
-              f'(+{f1 - f0:.4%}, {int(after["flagged"] - before["flagged"]):,} '
-              f'visibilities) from {inpfile}')
+        decide(f'{tool} [{label}]: flagged {f0:.4%} -> {f1:.4%} '
+               f'(+{f1 - f0:.4%}, {int(after["flagged"] - before["flagged"]):,} '
+               f'visibilities) from {inpfile}')
     except (KeyError, TypeError, ZeroDivisionError):
-        print(f'BASED flagger [{label}]: applied {inpfile} '
-              f'(flag summary unavailable)')
+        decide(f'{tool} [{label}]: applied {inpfile} '
+               f'(flag summary unavailable)')
 
 def plot_post_based(myms, field, label):
     """
@@ -313,6 +346,79 @@ def run_based_flagger(field, suffix, description,
     based_run = subprocess.run([based_cmd], shell=True)
     apply_based_flags(myms, f'baseline_flags{suffix}.txt', field, based_run.returncode)
     plot_post_based(myms, field, suffix)
+
+
+# ------- Antenna screen (CAL_1GC_ANTSCREEN_* in config.py)
+
+def robust_z(x):
+    """(x - median) / (1.4826 MAD), ignoring NaN."""
+    med = np.nanmedian(x)
+    sigma = max(1.4826 * np.nanmedian(np.abs(x - med)), 1e-6)
+    return (x - med) / sigma
+
+def screen_bandpass(ms, btab):
+    """
+    Flag every antenna whose bandpass level or slope across the band is an
+    outlier from the array, in either pol, for the whole observation.
+    """
+    tb.open(btab + '/ANTENNA'); names = list(tb.getcol('NAME')); tb.close()
+    tb.open(btab); gains = tb.getcol('CPARAM'); flags = tb.getcol('FLAG'); ant = tb.getcol('ANTENNA1'); tb.close()
+    amp = np.where(flags, np.nan, np.abs(gains))           # (pol, chan, row)
+    nch = amp.shape[1]
+    lo, hi = slice(int(0.1 * nch), int(0.25 * nch)), slice(int(0.75 * nch), int(0.9 * nch))
+    with np.errstate(all='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore')                     # all-NaN rows of fully flagged antennas
+        level = np.log(np.nanmedian(amp, axis=1))          # (pol, row)
+        slope = np.log(np.nanmedian(amp[:, hi], axis=1) / np.nanmedian(amp[:, lo], axis=1))
+        z_level, z_slope = robust_z(level), robust_z(slope)
+        worst = np.nanmax(np.fmax(np.abs(z_level), np.abs(z_slope)), axis=0)   # worst pol and measure per row
+
+    outliers = {}
+    for r in np.flatnonzero(worst > CAL_1GC_ANTSCREEN_B0_NSIGMA):
+        a = names[ant[r]]
+        if worst[r] > outliers.get(a, (0, ''))[0]:
+            outliers[a] = (worst[r], f'level {"/".join(f"{v:.2f}" for v in np.exp(level[:, r] - np.nanmedian(level)))}x array, '
+                                     f'z level {"/".join(f"{v:+.1f}" for v in z_level[:, r])}, '
+                                     f'z slope {"/".join(f"{v:+.1f}" for v in z_slope[:, r])} (X/Y)')
+
+    ref = str(ref_ant).split(',')[0].strip()
+    ref = names[int(ref)] if ref.isdigit() else ref
+    if ref in outliers:
+        summary_note(f'Antenna screen: WARNING B0: leading refant {ref} is an outlier ({outliers.pop(ref)[1]}); not flagged')
+
+    order = sorted(outliers, key=lambda a: -outliers[a][0])
+    cap = max(1, int(round(CAL_1GC_ANTSCREEN_MAX_FRAC * len(set(ant)))))
+    flag, skipped = order[:cap], order[cap:]
+    for a in flag:
+        summary_note(f'Antenna screen: B0: flagged {a}, {outliers[a][1]}')
+    if skipped:
+        summary_note(f'Antenna screen: WARNING B0: {len(order)} outliers, only the worst {cap} flagged; '
+                     f'also outlying: {", ".join(skipped)}')
+    if flag:
+        flagdata(vis=ms, mode='manual', antenna=','.join(flag), flagbackup=False)
+    else:
+        decide(f'Antenna screen: B0: no outlier antennas (threshold {CAL_1GC_ANTSCREEN_B0_NSIGMA} sigma)')
+
+def screen_target(target):
+    """Flag antennas that are outliers on a target, per scan (tools/antenna_screen.py)."""
+    if not CAL_1GC_ANTSCREEN_TARGETS:
+        return
+    cmd = f"python_dask {TOOLS}/antenna_screen.py {myms} '{target}' '{ref_ant}'"
+    print(f'Running antenna screen on target {target}: {cmd}')
+    run = subprocess.run([cmd], shell=True)
+    apply_based_flags(myms, f'antenna_flags_{target}.txt', target, run.returncode, tool='Antenna screen')
+    summary = f'antenna_screen_{target}.json'
+    if run.returncode != 0 or not os.path.isfile(summary):
+        summary_note(f'Antenna screen: WARNING {target}: did not run (exit {run.returncode}); no flags applied')
+        return
+    with open(summary) as j:
+        result = json.load(j)
+    for scan, s in result['scans'].items():
+        lines = [n for n in result['notes'] if f'scan {scan}:' in n]
+        if not lines:
+            decide(f'Antenna screen: {target} scan {scan}: {s["antennas_judged"]} antennas judged, none flagged')
+        for line in lines:
+            summary_note(f'Antenna screen: {target} {line}')
 
 
 # ---------------------------------------------------------------------------- #
@@ -499,6 +605,8 @@ def flag_target(target):
             flagnearfreq=TARGET_VIS_EXTEND_FLAGNEARFREQ, extendpols=TARGET_VIS_EXTENDPOLS,
             field=target, flagbackup=False)
 
+    screen_target(target)
+
     if BASED_FLAGGER and 'target' in BASED_FLAGGER_FIELDS_LIST:
         run_based_flagger(target, f'_{target}', f'target {target}',
                           outlier_mode=BASED_FLAGGER_TARGET_OUTLIER_MODE)
@@ -536,7 +644,7 @@ PROBLEMS = []   # (status, step, reason), status 'SKIPPED' or 'FAILED', in the o
 
 def record(status, step, reason):
     """Log a failed or skipped step and keep it for the summary."""
-    print(f'*** {status}: {step} ({reason})')
+    summary_note(f'{status}: {step} ({reason})')
     PROBLEMS.append((status, step, reason))
 
 def inputs_ready(step, tables):
@@ -623,7 +731,29 @@ def stop_delay_failed(message):
     print('!'*60)
     record('FAILED', f'K on primary {bpcal_name} (working)', message)
     print_summary()
+    decide(f'1GC FAILED: delay calibration of the primary {bpcal_name}: {message}')
     sys.exit(f'1GC_05 stopped: delay calibration of the primary {bpcal_name} failed')
+
+def finish_1gc(tables):
+    """
+    Confirm every applied gain table is on disk, then write the completion
+    marker with the summary notes. Exits non-zero, with no marker, if any is missing.
+    """
+    missing = [t for t in tables if not os.path.isdir(t)]
+    if missing:
+        decide('1GC FAILED: gain table(s) missing: ' + ', '.join(missing))
+        sys.exit(1)
+    with open(CAL_1GC_DONE_MARKER, 'w') as m:
+        m.write(f'{myms} {stamp()}\n')
+        for t in tables:
+            m.write(t + '\n')
+        for note in SUMMARY_NOTES:
+            m.write(f'NOTE: {note}\n')
+    decide(f'1GC PASSED: applied tables {", ".join(os.path.basename(t) for t in tables)}')
+    for note in SUMMARY_NOTES:
+        print(f'  NOTE: {note}')
+    print(f'Completion marker written: {CAL_1GC_DONE_MARKER}')
+    print(f'Decision log: {DECISION_LOG}')
 
 
 # ---------------------------------------------------------------------------- #
@@ -632,13 +762,17 @@ def stop_delay_failed(message):
 # ---------------------------------------------------------------------------- #
 # ---------------------------------------------------------------------------- #
 
-if CAL_1GC_DELAY_FROM_PRIMARY:
-    print(f'Delays: solving K on the primary ({bpcal_name}) only; secondaries '
-          f'and polang cal take those solutions, applied with '
-          f'interp={DELAY_INTERP_CARRIED}')
+# A marker from an earlier run must not vouch for this one
+if os.path.exists(CAL_1GC_DONE_MARKER):
+    os.remove(CAL_1GC_DONE_MARKER)
 
-print(f'Leakage: Df solved on the primary ({bpcal_name}) '
-      + ('per scan, interpolated linearly in time' if DF_PER_SCAN else 'over all of its scans combined'))
+if CAL_1GC_DELAY_FROM_PRIMARY:
+    decide(f'Delays: solving K on the primary ({bpcal_name}) only; secondaries '
+           f'and polang cal take those solutions, applied with '
+           f'interp={DELAY_INTERP_CARRIED}')
+
+decide(f'Leakage: Df solved on the primary ({bpcal_name}) '
+       + ('per scan, interpolated linearly in time' if DF_PER_SCAN else 'over all of its scans combined'))
 
 
 # ------- Gain table names
@@ -705,6 +839,7 @@ if (primary_tag, band) in CRYSTALBALL_MODELS:
     syscall = (f"crystalball {myms} -f {bpcal_name} "
                f"-sm {DATA}/crystalball/{CRYSTALBALL_MODELS[(primary_tag, band)]}")
     subprocess.run([syscall],shell=True)
+    decide(f'Primary model: crystalball, {CRYSTALBALL_MODELS[(primary_tag, band)]}')
 
 elif primary_tag == '1934':
     setjy(vis=myms,
@@ -712,6 +847,7 @@ elif primary_tag == '1934':
         standard='Stevens-Reynolds 2016',
         scalebychan=True,
         usescratch=True)
+    decide('Primary model: setjy Stevens-Reynolds 2016')
 
 elif primary_tag == '0408':
     # Recommendation from SARAO, i.e., https://skaafrica.atlassian.net/wiki/spaces/ESDKB/pages/1481408634/Flux+and+bandpass+calibration
@@ -724,6 +860,7 @@ elif primary_tag == '0408':
         reffreq='2.7GHz',
         scalebychan=True,
         usescratch=True)
+    decide('Primary model: setjy SARAO PKS0408 model (6.9862 Jy at 2.7 GHz)')
 
 elif primary_tag == 'other':
     setjy(vis=myms,
@@ -731,6 +868,7 @@ elif primary_tag == 'other':
         standard='Perley-Butler 2013',
         scalebychan=True,
         usescratch=True)
+    decide('Primary model: setjy Perley-Butler 2013')
 
 # The secondaries (and, for the parallel-hand solves, the polang cal) get a
 # 1 Jy point-source placeholder; fluxscale puts their gains on the primary's
@@ -800,7 +938,8 @@ def check_primary_delays(k):
         print(f'Delay check (refant {refants[0]}): max |K| = {k_max:.3f} ns, '
               f'max |K0| = {k0_max:.3f} ns, limit {DELAY_CHECK_FACTOR:g} x K0 = {limit:.3f} ns')
         if np.isfinite(k_max) and k_max < limit:
-            print(f'Delay check passed with refant {refants[0]}')
+            decide(f'Delay check passed with refant {refants[0]}: max |K| {k_max:.3f} ns < '
+                   f'{DELAY_CHECK_FACTOR:g} x max |K0| ({limit:.3f} ns)')
             break
 
         reason = (f'max |K| {k_max:.3f} ns not below {DELAY_CHECK_FACTOR:g} x max |K0| '
@@ -824,14 +963,18 @@ def check_primary_delays(k):
     if dropped:
         update_project_ref_ant(refants, dropped,
                                f'1GC_05: working K max |delay| not below {DELAY_CHECK_FACTOR:g} x K0 with these as refant')
+        summary_note(f'Delay check: ref_ant in project_info.json is now {ref_ant}; '
+                     f'dropped {", ".join(dropped)}')
 
-def solve_primary(k, gp, bp, g, df, df_append, stage, check_delays=False):
+def solve_primary(k, gp, bp, g, df, df_append, stage, check_delays=False, screen=False):
     """
     The full chain on the primary: K, then Gp (applying K), B (K, Gp),
     G (K, Gp, B) and Df (K, Gp, B, G). The bandpass is flagged before G is
     solved against it, and Df solutions above 0.1 are clipped. With
     `check_delays`, K is checked against K0 (check_primary_delays) before
-    anything is solved against it. `stage` labels the steps in the summary.
+    anything is solved against it. With `screen`, outlier antennas in the
+    bandpass are flagged (screen_bandpass) before G is solved, and are left out
+    of every later solve. `stage` labels the steps in the summary.
     """
 
     # ------- K (primary; no prior calibration)
@@ -873,6 +1016,9 @@ def solve_primary(k, gp, bp, g, df, df_append, stage, check_delays=False):
         flag_bandpass(bp)
         debug_flags()
 
+        if screen and CAL_1GC_ANTSCREEN_B0:
+            screen_bandpass(myms, bp)
+
     # ------- G (primary; apply K, Gp, B) -- Type T, amp-only
     run_casa(f'G on primary {bpcal_name} ({stage})', gaincal, output=g,
         vis=myms,
@@ -910,7 +1056,7 @@ def solve_primary(k, gp, bp, g, df, df_append, stage, check_delays=False):
 # Solve on the primary as delivered, apply, and flag its residuals against the
 # model. These tables are only used for this flagging.
 
-solve_primary(ktab0, gptab0, bptab0, gtab0, dftab0, df_append=False, stage='stage 0')
+solve_primary(ktab0, gptab0, bptab0, gtab0, dftab0, df_append=False, stage='stage 0', screen=True)
 
 # ------- Correct primary data with K0, Gp0, B0, G0, Df0
 if run_casa(f'applycal primary {bpcal_name} (stage 0)', applycal,
@@ -1066,15 +1212,17 @@ for field in cal_fields:
 # With the primary as the only calibrator there is nothing to scale, so G is
 # applied as it is.
 if cal_fields:
-    run_casa('fluxscale', fluxscale, output=ftab, inputs=[gtab],
+    if run_casa('fluxscale', fluxscale, output=ftab, inputs=[gtab],
         vis=myms,
         caltable=gtab,
         fluxtable=ftab,
         reference=bpcal_name,
         append=False,
-        transfer='')
+        transfer=''):
+        decide(f'Flux scale: G bootstrapped from {bpcal_name} into {os.path.basename(ftab)}')
 else:
     ftab = gtab
+    decide('Flux scale: primary is the only calibrator, G used as is')
 
 
 # ---------------------------------------------------------------------------- #
@@ -1176,6 +1324,9 @@ if pacal_name != '':
         manual_XF = True
         XF_MODE = 'manual'
 
+    decide(f'Cross-hand phase: XF_MODE {XF_MODE}, XF_SKIP_KCROSS {XF_SKIP_KCROSS}, '
+           f'{pacal_name} model {POLANG_MOD}')
+
     if XF_MODE == 'casa' or XF_MODE == 'auto':
 
         print(f"Cross-hand phase mode is {XF_MODE}; solving CASA based solutions")
@@ -1259,7 +1410,8 @@ if pacal_name != '':
             is_continuous = max_jump < XF_AUTO_ANG_JUMP
             manual_XF_per_scan[scan] = not is_continuous
 
-            print(f"Scan {scan}: max jump = {max_jump:.2f}°, continuous = {is_continuous}")
+            decide(f'Cross-hand phase: {pacal_name} scan {scan} max phase jump {max_jump:.1f} deg '
+                   f'(limit {XF_AUTO_ANG_JUMP}), {"continuous" if is_continuous else "DISCONTINUOUS"}')
 
         continuous_scans = [scan for scan in unique_scans if not manual_XF_per_scan[scan]]
         discontinuous_scans = [scan for scan in unique_scans if manual_XF_per_scan[scan]]
@@ -1268,13 +1420,14 @@ if pacal_name != '':
 
         if len(continuous_scans) == len(unique_scans):
             # Case 1: All scans are continuous
-            print(f"✓ All {len(unique_scans)} scan(s) are phase continuous")
-            print("  Proceeding with standard XF calibration")
+            decide(f'Cross-hand phase: all {len(unique_scans)} scan(s) continuous, standard XF calibration kept')
 
         elif len(continuous_scans) > 0:
             # Case 2: Some scans are continuous -- re-solve on those only
             print(f"✓ {len(continuous_scans)} scan(s) are phase continuous: {continuous_scans}")
             print(f"✗ {len(discontinuous_scans)} scan(s) failed continuity check: {discontinuous_scans}")
+            decide(f'Cross-hand phase: only scans {continuous_scans} continuous, re-solved on those; ' +
+                   ('Xf without KCROSS' if XF_SKIP_KCROSS else 'KCROSS, Df and Xf re-solved; originals kept as *_bad'))
             good_scans = ','.join(map(str, continuous_scans))
 
             move_aside(xftab, 'Moving original Xf table to: {}')
@@ -1296,7 +1449,8 @@ if pacal_name != '':
 
         else:
             # Case 3: No scans are continuous -- hand over to the manual solver
-            print(f"✗ None of the {len(unique_scans)} scan(s) are phase continuous")
+            decide(f'Cross-hand phase: none of the {len(unique_scans)} scan(s) continuous; '
+                   f'KCROSS/Xf moved to *_bad, falling back to the manual XF solver')
 
             move_aside(xftab, 'Moving original Xf table to: {}')
 
@@ -1332,6 +1486,8 @@ if pacal_name != '':
         cross_table = [xftab]
         cross_field = [pacal_name]
         cross_interp = ['linear']
+        decide('Cross-hand phase: manual XF solver (' + ('XF_MODE manual' if XF_MODE == 'manual' else
+               'UHF' if band == 'UHF' else 'no usable CASA Xf') + ')')
 
     # --- Optional: replace the active Xf table with an external one ---
     # When overriding, drop KCROSS from the gain tables since the external
@@ -1366,6 +1522,9 @@ if pacal_name != '':
         tb.close()
         print(f'  [XF] Phase degeneracy resolved to reference {XF_REFERENCE_PHASE} deg: '
               f'{_n_flip} channel(s) flipped.')
+
+    decide(f'Cross-hand tables applied: {", ".join(os.path.basename(t) for t in cross_table)}, '
+           f'Df {os.path.basename(dftab)}')
 
     # CAL_1GC_APPLYPARANG_CAL controls parang for the polang cal and the
     # secondaries, CAL_1GC_APPLYPARANG for the targets
@@ -1439,6 +1598,9 @@ for pcal in pcal_names:
 # amplitudes per target_amp_cal_map, then target flagging
 for i, target in enumerate(targets):
     if apply_all(target, target_cal_map[i], target_amp_cal_map[i], parang_target):
+        decide(f'Applied to target {target}: K, Gp from {target_cal_map[i]}; F from {target_amp_cal_map[i]}; '
+               f'B, Df from {bpcal_name}'
+               + (f'; {", ".join(os.path.basename(t).split(".")[-1] for t in cross_table)}' if cross_table else ''))
         flag_target(target)
     else:
         record('SKIPPED', f'flagging of target {target}', 'its applycal did not run')
@@ -1449,10 +1611,42 @@ if CAL_1GC_AGGRESSIVE_FLAGS and CAL_1GC_BL_FREQS != []:
         mode = 'manual',
         spw = ','.join(CAL_1GC_BL_FREQS),
         flagbackup=False)
+    decide(f'Aggressive flags: CAL_1GC_BL_FREQS flagged on every field ({",".join(CAL_1GC_BL_FREQS)})')
 
 save_flags('1GC_flags')
+
+
+# ---- Flag summary: written per run so the fraction removed can be followed
+# from one reduction to the next, with the per-field breakdown in the log
+
+flag_summary = flagdata(vis=myms, mode='summary')
+os.makedirs(RESULTS, exist_ok=True)
+flag_summary_path = RESULTS+'/flagsummary_1GC_'+myms+'_'+stamp()+'.json'
+
+def jsonable(obj):
+    """Fall-back encoder for the numpy scalars CASA puts in the summary."""
+    return obj.tolist() if hasattr(obj,'tolist') else str(obj)
+
+with open(flag_summary_path,'w') as j:
+    json.dump(flag_summary, j, indent=4, sort_keys=True, default=jsonable)
+print(f'Flag summary written to: {flag_summary_path}')
+
+try:
+    decide(f'Flagged after 1GC: {100.0*flag_summary["flagged"]/flag_summary["total"]:.4f}% of '
+           f'{int(flag_summary["total"]):,} visibilities')
+    for field_name, counts in sorted(flag_summary.get('field',{}).items()):
+        if counts['total']:
+            decide(f'  {field_name}: {100.0*counts["flagged"]/counts["total"]:.4f}% '
+                   f'({int(counts["flagged"]):,}/{int(counts["total"]):,})')
+        else:
+            decide(f'  {field_name}: no visibilities')
+except (KeyError, TypeError, ZeroDivisionError):
+    decide('Flag summary: breakdown unavailable')
 
 print_summary()
 
 if pacal_name == '':
-    sys.exit('Ending Early! No polarization angle calibrator')
+    decide('No polarisation angle calibrator: no cross-hand terms solved')
+
+# Every table applied to some field; the primary takes the original Df
+finish_1gc(list(dict.fromkeys([ktab, gptab, bptab, ftab, dftab_original, dftab] + cross_table)))

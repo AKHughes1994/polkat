@@ -2,7 +2,6 @@
 # andrew.hughes@physics.ox.ac.uk
 # fraser.cowie@physics.ox.a.uk
 
-import glob
 import json
 import os.path as o
 import sys
@@ -336,7 +335,8 @@ def main():
             extra_args += gen.quartical_uv_range(minuvm)
             syscall += gen.generate_syscall_quartical(yaml = cfg.CAL_2GC_YAML_STAGE1,
                     myms = myms,
-                    extra_args = extra_args)
+                    extra_args = extra_args,
+                    model_channels = cfg.WSC_DMASK_CHANNELSOUT)
             step['syscall'] = syscall
             steps.append(step)
             n += 1
@@ -348,7 +348,8 @@ def main():
                 fallback_extra_args = f'output.gain_directory={gain_outdir_2GC} output.log_directory={log_outdir_2GC}'
                 fallback_extra_args += gen.quartical_uv_range(minuvm)
                 fallback_qc_cmd = (CONTAINER_RUNNER + QUARTICAL_CONTAINER + ' ' if USE_SINGULARITY else '') + \
-                    gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE1, myms=myms, extra_args=fallback_extra_args)
+                    gen.generate_syscall_quartical(yaml=cfg.CAL_2GC_YAML_STAGE1, myms=myms, extra_args=fallback_extra_args,
+                                                   model_channels=cfg.WSC_DMASK_CHANNELSOUT)
 
                 step = {}
                 step['step'] = n

@@ -4,10 +4,15 @@
 
 import glob
 import datetime
+import math
 import time
 import os
 import os.path as o
+import pickle
+import re
+import subprocess
 import sys
+import yaml as pyyaml   # aliased: several functions take an argument named yaml
 sys.path.append(o.abspath(o.join(o.dirname(sys.modules[__name__].__file__), "..")))
 from oxkat import config as cfg
 
@@ -457,7 +462,7 @@ def get_scan_times(scanpickle):
     fields = []
     for ii in ss:
         fields.append(ii[1])
-    fields = numpy.unique(fields).tolist()
+    fields = sorted(set(fields))
     for field in fields:
         scans = []
         intervals = []
@@ -515,12 +520,67 @@ def generate_syscall_cubical(parset,myms,extra_args=''):
 
     return syscall
 
-def generate_syscall_quartical(yaml,myms,extra_args=''):
+qc_safeguard_seen = set()   # each change is printed once per setup run
+
+def quartical_safeguard_args(yaml_path, extra_args='', model_channels=0):
+    """
+    QuartiCal settings to change so every solve is well posed (CAL_QC_SAFEGUARD):
+      - with model_channels, each freq_interval covers at least one model channel,
+        i.e. ceil(PRE_NCHANS / model_channels) MS channels;
+      - time_chunk / freq_chunk are whole multiples of every term's solution
+        interval, so no solution is cut short by a chunk edge.
+    Values in extra_args are checked in place of the YAML's. Returns {key: new value}.
+    """
+    if not cfg.CAL_QC_SAFEGUARD or not o.isfile(yaml_path):
+        return {}
+    with open(yaml_path) as f:
+        qc = pyyaml.safe_load(f)
+    overrides = dict(tok.split('=', 1) for tok in extra_args.split() if '=' in tok)
+    terms = qc.get('solver', {}).get('terms', [])
+    if 'solver.terms' in overrides:   # e.g. solver.terms=[G,A]
+        terms = [t.strip() for t in overrides['solver.terms'].strip('[]').split(',') if t.strip()]
+
+    def setting(key):
+        section, field = key.split('.', 1)
+        try:
+            return int(float(str(overrides.get(key, qc.get(section, {}).get(field, 0))).strip()))
+        except ValueError:
+            return None   # physical units (e.g. '30s'): not checked
+
+    changes = {}
+    if model_channels:
+        min_fi = math.ceil(cfg.PRE_NCHANS / model_channels)
+        for term in terms:
+            fi = setting(f'{term}.freq_interval')
+            if fi and fi < min_fi:   # 0 = whole chunk, always fine
+                changes[f'{term}.freq_interval'] = (fi, min_fi)
+    for axis in ('time', 'freq'):
+        chunk = setting(f'input_ms.{axis}_chunk')
+        if not chunk:
+            continue   # 0: the whole scan / band is one chunk
+        step = 1
+        for term in terms:
+            key = f'{term}.{axis}_interval'
+            interval = changes[key][1] if key in changes else setting(key)
+            if interval:
+                step = step * interval // math.gcd(step, interval)
+        if chunk % step:
+            changes[f'input_ms.{axis}_chunk'] = (chunk, -(-chunk // step) * step)
+
+    for key, (old, new) in changes.items():
+        if (yaml_path, key, new) not in qc_safeguard_seen:
+            qc_safeguard_seen.add((yaml_path, key, new))
+            print(col('QuartiCal safeguard')+f'{o.basename(yaml_path)}: {key} {old} -> {new}')
+    return {key: new for key, (old, new) in changes.items()}
+
+def generate_syscall_quartical(yaml, myms, extra_args='', model_channels=0):
 
     syscall = 'goquartical '+yaml+' '
     syscall += 'input_ms.path='+myms+' '
-    if extra_args != '':
-        syscall += extra_args
+    fixes = quartical_safeguard_args(yaml, extra_args, model_channels)   # model_channels: channels in the MODEL_DATA image
+    args = [tok for tok in extra_args.split() if tok.split('=', 1)[0] not in fixes]   # safeguard values replace these
+    args += [f'{key}={value}' for key, value in fixes.items()]
+    syscall += ' '.join(args)
 
     return syscall
 
@@ -1197,7 +1257,7 @@ def generate_syscall_ddfacet(mspattern,
     # (plus feedangle) through the FITS beam machinery. With no beam cube set,
     # a UNITY beam is used so only the rotation is applied (needs DDFacet's
     # fits-beam-support extra, i.e. meqtrees-cattery, in the container).
-    syscall = 'DDF.py '
+    syscall = 'env DDF_FORCE_NOT_USE_MPI=1 DDF.py '   # no MPI: under SLURM, mpi4py's MPI_Init aborts
     # [Data]
     syscall += '--Data-MS '+mspattern+'//'+ddid+'//'+field+' '
     syscall += '--Data-ColName '+colname+' '
@@ -1222,7 +1282,7 @@ def generate_syscall_ddfacet(mspattern,
     if outputcubes != '':
         syscall += '--Output-Cubes '+outputcubes+' '
     # [Image]
-    syscall += '--Image-NPix '+str(npix)+' '
+    syscall += '--Image-NPix '+str(int(npix))+' '   # DDFacet rejects a float NPix (e.g. 6000.0)
     syscall += '--Image-Cell '+str(cell)+' '
     # [RIME]
     syscall += '--RIME-PolMode '+str(polmode)+' '
@@ -1355,7 +1415,7 @@ def generate_syscall_killms(myms,
 
     # Generate system call to run killMS
 
-    syscall = 'kMS.py '
+    syscall = 'env DDF_FORCE_NOT_USE_MPI=1 kMS.py '   # as DDF.py
     # [VisData]
     syscall+= '--MSName '+myms+' '
     syscall+= '--TChunk '+str(tchunk)+' '
@@ -1446,7 +1506,7 @@ def generate_syscall_clustercat(srl,
                         ncpu = cfg.CLUSTERCAT_NCPU):
 
     opfile = srl.replace('.srl.fits','.srl.fits.'+str(ndir)+'.dirs.ClusterCat.npy')
-    syscall = 'ClusterCat.py --SourceCat '+srl+' '
+    syscall = 'env DDF_FORCE_NOT_USE_MPI=1 ClusterCat.py --SourceCat '+srl+' '   # as DDF.py
     syscall += '--NGen '+str(ngen)+' '
     syscall += '--NCluster '+str(ndir)+' '
     syscall += '--FluxMin='+str(fluxmin)+' '
@@ -1490,10 +1550,6 @@ def generate_syscall_crystalball(myms,
 # Based on get_queue_summary.py functionality.
 # ========================================================================
 
-import re
-import subprocess
-from typing import Dict, List, Any, Tuple, Set
-
 
 _NUM_PAIR_RE = re.compile(
     r"^\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*$"
@@ -1530,7 +1586,7 @@ def parse_free_value(cell: str) -> float:
     return float(m.group(1))
 
 
-def parse_n_table(text: str) -> Dict[str, Dict[str, List[Any]]]:
+def parse_n_table(text):
     """
     Parse the output table from 'n' command into structured data.
     
@@ -1543,7 +1599,7 @@ def parse_n_table(text: str) -> Dict[str, Dict[str, List[Any]]]:
         Dict mapping queue names to:
             {"states": [...], "cores": [free...], "mem": [free_gb...]}
     """
-    data: Dict[str, Dict[str, List[Any]]] = {}
+    data = {}
 
     for raw in text.splitlines():
         line = raw.strip()
@@ -1575,12 +1631,12 @@ def parse_n_table(text: str) -> Dict[str, Dict[str, List[Any]]]:
     return data
 
 
-def normalise(q: str) -> str:
+def normalise(q):
     """Normalize queue name to uppercase."""
     return q.strip().upper()
 
 
-def allowed_states(include_mixed: bool) -> Set[str]:
+def allowed_states(include_mixed):
     """
     Return the set of allowed node states.
     
@@ -1596,13 +1652,7 @@ def allowed_states(include_mixed: bool) -> Set[str]:
     return s
 
 
-def count_nodes(
-    data: Dict[str, Dict[str, List[Any]]],
-    min_cores: float,
-    min_mem: float,
-    states_ok: Set[str],
-    excluded: Set[str],
-) -> Dict[str, int]:
+def count_nodes(data, min_cores, min_mem, states_ok, excluded):
     """
     Count qualifying nodes per queue based on resource requirements.
     
@@ -1616,7 +1666,7 @@ def count_nodes(
     Returns:
         Dict mapping queue names to count of qualifying nodes
     """
-    counts: Dict[str, int] = {}
+    counts = {}
 
     for queue, info in data.items():
         if normalise(queue) in excluded:
@@ -1632,7 +1682,7 @@ def count_nodes(
     return counts
 
 
-def pick_best(counts: Dict[str, int]) -> Tuple[List[str], int]:
+def pick_best(counts):
     """
     Select the queue(s) with the most qualifying nodes.
     
@@ -1643,7 +1693,7 @@ def pick_best(counts: Dict[str, int]) -> Tuple[List[str], int]:
         Tuple of (list of best queue names, best count)
     """
     best_count = -1
-    best: List[str] = []
+    best = []
     for q, c in counts.items():
         if c > best_count:
             best_count = c
@@ -1653,12 +1703,7 @@ def pick_best(counts: Dict[str, int]) -> Tuple[List[str], int]:
     return best, best_count
 
 
-def select_best_queue(
-    min_cores: float,
-    min_mem: float,
-    cpu_only_states: bool = False,
-    verbose: bool = False,
-) -> Tuple[str, int]:
+def select_best_queue(min_cores, min_mem, cpu_only_states=False, verbose=False):
     """
     Select the best Slurm queue based on resource availability.
     
@@ -1762,8 +1807,6 @@ def write_glam_submission_script(file_obj, steps, field_name=None):
             f.write('set -euo pipefail\\n\\n')
             write_glam_submission_script(f, steps)
     """
-    import glob
-    
     file_obj.write('\n# Auto-generated job submission commands for Glamdring\n\n')
     
     # Track job IDs for dependencies

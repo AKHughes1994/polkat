@@ -8,7 +8,6 @@ import os
 import glob
 import time
 from astropy.io import fits
-import numpy as np
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
 

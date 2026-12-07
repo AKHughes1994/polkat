@@ -38,6 +38,9 @@ The formal error bars (scatter across baselines) are only drawn, never used.
               flattens the array's time evolution
 
 The per-scan MAD needs a reasonable number of antennas (>~10) to be stable.
+sigma(t) floored at the median formal error. chi2r/loo_drop need MIN_SCANS_TIME scans.
+Point source on calibrated data assumed; SUBTRACT_MODEL and BASELINE_RANGE_M relax it.
+On raw DATA use akhtools_check_refant_diagnostic.py instead.
 
 Plots (in SAVE_DIR) and their colours
 
@@ -109,7 +112,7 @@ from matplotlib.lines import Line2D
 
 STOKES = ('I', 'Q', 'U', 'V')
 CORR_TYPE_NAMES = {9: 'XX', 10: 'XY', 11: 'YX', 12: 'YY'}
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 # Fixed categorical order for highlighted antennas (never cycled)
 HIGHLIGHT_COLOURS = ['#2a6fdb', '#e0702a', '#1e9e6a', '#5b4bc4', '#8a6d1e', '#0f8b9c']
@@ -124,14 +127,15 @@ BACKGROUND_COLOUR = '#b8b8b8'
 # =====================================================================
 
 # Input
-MS_FILE = '/path/to/calibrator.ms'
-FIELD = 'J1331+3030'              # field ID (int) or name
+MS_FILE = '/scratch3/users/hughesakh/SS433/2026-06-02_L/1780433330-sdp-l0_2026-06-18T14-28-58_j6E_1024ch.ms'
+FIELD = 'J2011-0644'              # field ID (int) or name, e.g. 'J1939-6342', 'J1331+3030', 'SS433'
 
 # What is read (these define the cache)
-DATA_COLUMN = 'CORRECTED_DATA'
+DATA_COLUMN = 'DATA'
 WEIGHT_COLUMN = 'WEIGHT'          # 'WEIGHT', 'WEIGHT_SPECTRUM' or 'none'
 CHAN_BINS = 8                     # equal-width channel bins across CHAN_RANGE
 CHAN_RANGE = None                 # (lo, hi) with hi exclusive, or None for all
+SUBTRACT_MODEL = False            # analyse DATA_COLUMN - MODEL_DATA (residuals)
 
 # Cache
 CACHE_DIR = 'CACHE/'
@@ -146,6 +150,8 @@ XAXIS = 'time'                    # 'time', 'parang' or 'scan'
 PLOT_BINS = 'all'                 # list of bin indices combined for the main plots, or 'all'
 PER_BIN = False                   # also make the full plot set for every bin
 MIN_BASELINES = 3                 # minimum unflagged baselines for an antenna/scan point
+MIN_SCANS_TIME = 3                # chi2r and loo_drop need at least this many scans
+BASELINE_RANGE_M = None           # (min, max) baseline length in m, or None for all
 HIGHLIGHT = 3                     # top-ranked antennas by chi2r highlighted per Stokes
 CHI2_THRESHOLD = 6.0              # ... but only if their robust chi2r exceeds this (typical ~1)
 OFFSET_SIGMA = 5.0                # |offset_z| above which an antenna is a static-offset outlier
@@ -163,11 +169,12 @@ def get_config():
     return SimpleNamespace(
         ms_file=MS_FILE, field=str(FIELD),
         data_column=DATA_COLUMN, weight_column=WEIGHT_COLUMN,
-        chan_bins=CHAN_BINS, chan_range=CHAN_RANGE,
+        chan_bins=CHAN_BINS, chan_range=CHAN_RANGE, subtract_model=SUBTRACT_MODEL,
         cache_dir=CACHE_DIR, overwrite_cache=OVERWRITE_CACHE,
         memory_fraction=MEMORY_FRACTION,
         component=COMPONENT, fractional=FRACTIONAL, flip_v=FLIP_V, xaxis=XAXIS,
         plot_bins=PLOT_BINS, per_bin=PER_BIN, min_baselines=MIN_BASELINES,
+        min_scans_time=MIN_SCANS_TIME, baseline_range_m=BASELINE_RANGE_M,
         highlight=HIGHLIGHT, chi2_threshold=CHI2_THRESHOLD, offset_sigma=OFFSET_SIGMA, no_grid=not MAKE_GRIDS,
         save_dir=SAVE_DIR, log_dir=LOG_DIR, output_suffix=OUTPUT_SUFFIX,
         no_printing=not PRINTING)
@@ -387,6 +394,7 @@ def cache_path(args, field_id, field_name, chan_lo, chan_hi):
         'weight_column': args.weight_column,
         'chan_bins': args.chan_bins,
         'chan_range': [chan_lo, chan_hi],
+        'subtract_model': bool(args.subtract_model),
     }, sort_keys=True)
     digest = hashlib.sha1(key.encode()).hexdigest()[:8]
     ms_base = os.path.basename(os.path.abspath(args.ms_file).rstrip('/'))
@@ -409,6 +417,10 @@ def build_cache(args, field_id, corr_names, chan_freq, chan_lo, chan_hi):
     # MODEL_DATA, UVW, ...) is never touched, which matters because the
     # visibility columns are by far the largest thing on disk.
     cols = [args.data_column, "FLAG", "ANTENNA1", "ANTENNA2", "SCAN_NUMBER", "TIME"]
+    if args.subtract_model:
+        if args.data_column == 'MODEL_DATA':
+            raise ValueError("SUBTRACT_MODEL with DATA_COLUMN='MODEL_DATA' gives zeros")
+        cols.append("MODEL_DATA")
     if args.weight_column != 'none':
         cols.append(args.weight_column)
     try:
@@ -430,7 +442,10 @@ def build_cache(args, field_id, corr_names, chan_freq, chan_lo, chan_hi):
     except Exception as exc:
         raise RuntimeError(f"Could not open {args.ms_file} with columns {cols}: {exc}")
     if len(ds_all) != 1:
-        raise RuntimeError(f"Expected one spectral window for this field, found {len(ds_all)}")
+        raise RuntimeError(
+            f"Field {field_id} spans {len(ds_all)} DATA_DESC_IDs (spectral windows or "
+            f"polarisation setups). This script handles one; split the MS per SPW "
+            f"(mstransform/split with spw=...) and run on each.")
 
     # ds is an xarray Dataset with dimensions
     #   row   one per (time, baseline) sample of this field
@@ -447,6 +462,7 @@ def build_cache(args, field_id, corr_names, chan_freq, chan_lo, chan_hi):
     # with or without xarray.
     ds = ds_all[0]
     data_col = getattr(ds, args.data_column).data
+    model_col = ds.MODEL_DATA.data if args.subtract_model else None
     flag_col = ds.FLAG.data
     weight_col = getattr(ds, args.weight_column).data if args.weight_column != 'none' else None
 
@@ -501,7 +517,7 @@ def build_cache(args, field_id, corr_names, chan_freq, chan_lo, chan_hi):
     # weighted copy and its complex product, plus float64 reduceat outputs.
     # 64 bytes per (chan, corr) element is a deliberately generous bound.
     n_chan_read = chan_hi - chan_lo
-    bytes_per_row = n_chan_read * n_corr * 64
+    bytes_per_row = n_chan_read * n_corr * (96 if args.subtract_model else 64)
     budget, mem_src = available_memory_bytes()
     budget *= args.memory_fraction
     row_block = int(np.clip(budget / bytes_per_row, 500, 500000))
@@ -529,8 +545,13 @@ def build_cache(args, field_id, corr_names, chan_freq, chan_lo, chan_hi):
         # This is the only expensive I/O. dask.compute() executes the graph
         # with the threaded scheduler (capped to the SLURM allocation in
         # main) and returns plain numpy arrays.
+        if model_col is not None:
+            tasks.append(model_col[r0:r1, chan_lo:chan_hi, :])
         out = dask.compute(*tasks)
         data, flag = out[0], out[1]
+        if model_col is not None:
+            data = data - out[-1]                         # residuals, comparable for resolved sources
+            out = out[:-1]
 
         # A sample contributes only if unflagged, finite, and with a finite
         # positive weight. WEIGHT (one per row and corr) is broadcast across
@@ -675,12 +696,21 @@ def weighted_rms_about_mean(x, e):
     return np.sqrt(np.sum(w * (x[ok] - m) ** 2) / w.sum())
 
 
-def analyse(cache, bins, args, n_ant):
+def baseline_mask(baselines, ant_pos, baseline_range_m):
+    """Baselines whose unprojected length lies in baseline_range_m (all if None)."""
+    if baseline_range_m is None:
+        return np.ones(len(baselines), dtype=bool)
+    lo, hi = baseline_range_m
+    length = np.linalg.norm(ant_pos[baselines[:, 0]] - ant_pos[baselines[:, 1]], axis=1)
+    return (length >= lo) & (length <= hi)
+
+
+def analyse(cache, bins, args, n_ant, bl_ok=None):
     """Array, per-antenna and leave-one-out series plus the driver metrics."""
     mean, wsum = corr_means(cache, bins)
     S, W = stokes_per_baseline(mean, wsum, list(cache['corr_names']), args.flip_v)
     bl = cache['baselines']
-    all_bl = np.ones(len(bl), dtype=bool)
+    all_bl = np.ones(len(bl), dtype=bool) if bl_ok is None else bl_ok
 
     arr_m, arr_e, _ = aggregate(S, W, all_bl, args.min_baselines)
     arr_x, arr_ex = view(arr_m, arr_e, args.component, args.fractional)
@@ -696,8 +726,9 @@ def analyse(cache, bins, args, n_ant):
 
     arr_rms = np.array([weighted_rms_about_mean(arr_x[:, s], arr_ex[:, s]) for s in range(4)])
 
+    time_ok = np.isfinite(arr_x).any(axis=1).sum() >= args.min_scans_time   # enough scans for time stats
     for a in range(n_ant):
-        sel = (bl[:, 0] == a) | (bl[:, 1] == a)
+        sel = ((bl[:, 0] == a) | (bl[:, 1] == a)) & all_bl
         if not sel.any():
             continue
         m, e, _ = aggregate(S, W, sel, args.min_baselines)
@@ -705,7 +736,9 @@ def analyse(cache, bins, args, n_ant):
             continue
         present[a] = True
         ant_x[a], ant_ex[a] = view(m, e, args.component, args.fractional)
-        m, e, _ = aggregate(S, W, ~sel, args.min_baselines)
+        if not time_ok:
+            continue
+        m, e, _ = aggregate(S, W, all_bl & ~sel, args.min_baselines)
         loo_x[a], loo_ex[a] = view(m, e, args.component, args.fractional)
         for s in range(4):
             rms_loo = weighted_rms_about_mean(loo_x[a, :, s], loo_ex[a, :, s])
@@ -734,12 +767,21 @@ def analyse(cache, bins, args, n_ant):
         # Time evolution, offset removed, scaled by each scan's robust spread
         resid = dev - offset[:, None, :]                             # E_a(t)
         _, sig_t = robust(resid[P], axis=0)                          # (1, scan, 4)
+        # Floor at the median formal error of the antenna series per scan
+        noise_t = np.nanmedian(ant_ex[P], axis=0, keepdims=True)
+        sig_t = np.fmax(sig_t, noise_t)
         z = resid / sig_t
         n_ok = np.isfinite(z).sum(axis=1)
         chi2r = np.nansum(z ** 2, axis=1) / np.maximum(n_ok - 1, 1)
-        chi2r[n_ok < 2] = np.nan
+        chi2r[n_ok < max(args.min_scans_time, 2)] = np.nan
+        # Absolute scale, data units: rms of E_a over scans
+        rms_abs = np.sqrt(np.nanmean(resid ** 2, axis=1))          # data units, for scale
+        if not time_ok:
+            z[:] = np.nan
+            chi2r[:] = np.nan
+            rms_abs[:] = np.nan
 
-    for arr in (offset, offset_z, chi2r):
+    for arr in (offset, offset_z, chi2r, rms_abs):
         arr[~present] = np.nan
     z[~present] = np.nan
     dev[~present] = np.nan
@@ -749,7 +791,8 @@ def analyse(cache, bins, args, n_ant):
         'ant_x': ant_x, 'ant_ex': ant_ex, 'loo_x': loo_x, 'loo_ex': loo_ex,
         'ref_x': ref_x, 'dev': dev, 'z': z,
         'chi2r': chi2r, 'loo_drop': loo_drop, 'present': present,
-        'offset': offset, 'offset_z': offset_z,
+        'offset': offset, 'offset_z': offset_z, 'rms_abs': rms_abs,
+        'time_ok': time_ok, 'array_I': np.nanmedian(np.abs(arr_x[:, 0])),
     }
 
 
@@ -757,8 +800,13 @@ def analyse(cache, bins, args, n_ant):
 # PLOTS
 # =====================================================================
 
+def data_unit(args):
+    """Jy only for calibrated columns."""
+    return 'corr. units' if args.data_column == 'DATA' else 'Jy'
+
+
 def stokes_labels(args):
-    unit = '' if args.fractional else ' [Jy]'
+    unit = '' if args.fractional else f' [{data_unit(args)}]'
     comp = {'real': 'Re', 'imag': 'Im', 'amp': '|·|'}[args.component]
     labels = []
     for s in STOKES:
@@ -926,52 +974,83 @@ def plot_antenna_grid(res, x, xlabel, ant_names, args, s, title, path):
     plt.close(fig)
 
 
-def write_ranking(res, ant_names, path):
+def _fmt(v, spec):
+    """Format v with spec, or right-aligned n/a of the same width."""
+    if np.isfinite(v):
+        return format(v, spec)
+    width = int(re.match(r'[+]?(\d+)', spec).group(1))
+    return 'n/a'.rjust(width)
+
+
+def write_ranking(res, ant_names, path, unit):
     ants = np.where(res['present'])[0]
+    ref = res['array_I']
     with open(path, 'w') as f:
-        f.write('# antenna  ' + '  '.join(f'chi2r_{s:<3s} offz_{s:<4s} drop_{s:<4s}'
-                                          for s in STOKES) + '\n')
+        f.write(f'# offset_abs and rms_abs in {unit}; pct columns are percent of the '
+                f'array |I| = {ref:.4g} {unit}\n')
+        if not res['time_ok']:
+            f.write('# chi2r, rms_abs and drop are n/a, too few scans for time statistics\n')
+        f.write('# antenna  ' + '  '.join(
+            f'chi2r_{s:<3s} offz_{s:<4s} offabs_{s:<4s} offpct_{s:<3s} rmsabs_{s:<4s} drop_{s:<4s}'
+            for s in STOKES) + '\n')
         f.write('# sorted by the larger of max chi2r and max |offset_z| over Stokes\n')
-        score = np.fmax(np.nanmax(res['chi2r'][ants], axis=1),
-                        np.nanmax(np.abs(res['offset_z'][ants]), axis=1))
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            score = np.fmax(np.nanmax(res['chi2r'][ants], axis=1),
+                            np.nanmax(np.abs(res['offset_z'][ants]), axis=1))
+        score = np.where(np.isfinite(score), score, -np.inf)
         order = ants[np.argsort(-score)]
         for a in order:
-            vals = '  '.join(f"{res['chi2r'][a, s]:9.2f} {res['offset_z'][a, s]:+9.2f} "
-                             f"{res['loo_drop'][a, s]:+9.3f}" for s in range(4))
+            vals = '  '.join(
+                f"{_fmt(res['chi2r'][a, s], '9.2f')} {_fmt(res['offset_z'][a, s], '+9.2f')} "
+                f"{_fmt(res['offset'][a, s], '+11.4g')} {_fmt(100 * res['offset'][a, s] / ref, '+9.3f')} "
+                f"{_fmt(res['rms_abs'][a, s], '11.4g')} {_fmt(res['loo_drop'][a, s], '+9.3f')}"
+                for s in range(4))
             f.write(f'{ant_names[a]:<9s}  {vals}\n')
 
 
-def log_ranking(res, ant_names, n, threshold, offset_sigma):
+def log_ranking(res, ant_names, n, threshold, offset_sigma, unit):
+    ref = res['array_I']
+    if not res['time_ok']:
+        log("  time statistics n/a (too few scans); static offsets only")
     for s, name in enumerate(STOKES):
-        order = top_antennas(res, s, n, threshold)
-        summary = ', '.join(f"{ant_names[a]} (χ²ᵣ={res['chi2r'][a, s]:.1f}, "
-                            f"drop={res['loo_drop'][a, s]:+.2f})" for a in order)
-        log(f"  {name} time-variable: {summary or f'none with χ²ᵣ > {threshold:g}'}")
+        if res['time_ok']:
+            order = top_antennas(res, s, n, threshold)
+            summary = ', '.join(f"{ant_names[a]} (χ²ᵣ={res['chi2r'][a, s]:.1f}, "
+                                f"rms={res['rms_abs'][a, s]:.3g} {unit} "
+                                f"= {100 * res['rms_abs'][a, s] / ref:.2f}% of I, "
+                                f"drop={res['loo_drop'][a, s]:+.2f})" for a in order)
+            log(f"  {name} time-variable: {summary or f'none with χ²ᵣ > {threshold:g}'}")
         off = offset_outliers(res, s, offset_sigma)
         if off:
             log(f"  {name} static offset > {offset_sigma:g}σ: "
-                + ', '.join(f"{ant_names[a]} ({res['offset'][a, s]:+.4g}, "
+                + ', '.join(f"{ant_names[a]} ({res['offset'][a, s]:+.4g} {unit} "
+                            f"= {100 * res['offset'][a, s] / ref:+.2f}% of I, "
                             f"{res['offset_z'][a, s]:+.1f}σ)" for a in off))
 
 
-def make_plot_set(cache, bins, args, ant_names, x, xlabel, tag, label):
-    res = analyse(cache, bins, args, len(ant_names))
+def make_plot_set(cache, bins, args, ant_names, x, xlabel, tag, label, bl_ok=None):
+    res = analyse(cache, bins, args, len(ant_names), bl_ok)
     if not res['present'].any():
         log(f"  {label}: no antenna has data, skipped")
         return
     freq = cache['bin_freq'][bins]
+    column = f"{args.data_column} - MODEL_DATA" if args.subtract_model else args.data_column
+    blr = (f"   baselines {args.baseline_range_m[0]:g}-{args.baseline_range_m[1]:g} m"
+           if args.baseline_range_m is not None else '')
     title = (f"{tag}   {label}   {freq.min() / 1e9:.3f}-{freq.max() / 1e9:.3f} GHz   "
-             f"{args.data_column}")
+             f"{column}{blr}")
     base = os.path.join(args.save_dir, f'{tag}_{label}{args.output_suffix}')
 
-    log(f"{label}: array temporal rms "
+    unit = data_unit(args)
+    log(f"{label}: array |I| {res['array_I']:.4g} {unit}; array temporal rms "
         + ', '.join(f'{s}={r:.4g}' for s, r in zip(STOKES, res['arr_rms'])))
-    log_ranking(res, ant_names, args.highlight, args.chi2_threshold, args.offset_sigma)
+    log_ranking(res, ant_names, args.highlight, args.chi2_threshold, args.offset_sigma, unit)
 
     plot_stokes_vs_x(res, x, xlabel, ant_names, args, title, f'{base}_stokes_vs_{args.xaxis}.png')
     plot_heatmap(res, cache['scans'], ant_names, args, title, f'{base}_antenna_scan_heatmap.png')
     plot_ranking(res, ant_names, args, title, f'{base}_ranking.png')
-    write_ranking(res, ant_names, f'{base}_ranking.txt')
+    write_ranking(res, ant_names, f'{base}_ranking.txt', unit)
     if not args.no_grid:
         for s, name in enumerate(STOKES):
             plot_antenna_grid(res, x, xlabel, ant_names, args, s, title,
@@ -1007,7 +1086,14 @@ def main():
     log("=" * 70)
     log(f"  MS: {args.ms_file}")
     log(f"  Field: {field_name} (ID {field_id})")
-    log(f"  Data column: {args.data_column}   weights: {args.weight_column}")
+    log(f"  Data column: {args.data_column}{' - MODEL_DATA' if args.subtract_model else ''}"
+        f"   weights: {args.weight_column}")
+    if args.baseline_range_m is not None:
+        log(f"  Baseline range: {args.baseline_range_m[0]:g}-{args.baseline_range_m[1]:g} m (unprojected)")
+    if args.data_column == 'DATA' and not args.subtract_model:
+        log("  WARNING: DATA is uncalibrated. Vector averages over baselines are dominated by")
+        log("           instrumental phases and are not per-antenna diagnostics. Use")
+        log("           akhtools_check_refant_diagnostic.py for raw-data antenna stability.")
     log(f"  Component: {args.component}   fractional: {args.fractional}   "
         f"flip V: {args.flip_v}   x-axis: {args.xaxis}")
     log(f"  Dask threads: {n_cpu} [{cpu_src}]")
@@ -1034,6 +1120,14 @@ def main():
     n_scan, n_bl, n_bin, _ = cache['vsum'].shape
     log(f"{n_scan} scans, {n_bl} baselines, {n_bin} channel bins "
         f"({cache['bin_freq'][0] / 1e9:.3f}-{cache['bin_freq'][-1] / 1e9:.3f} GHz centres)")
+    if n_scan < args.min_scans_time:
+        log(f"  {n_scan} scan(s) < MIN_SCANS_TIME={args.min_scans_time}: chi2r, rms_abs and "
+            f"loo_drop are n/a, only static offsets are meaningful")
+    bl_ok = baseline_mask(cache['baselines'], ant_pos, args.baseline_range_m)
+    if args.baseline_range_m is not None:
+        log(f"  {bl_ok.sum()} of {n_bl} baselines in range")
+        if bl_ok.sum() < 3:
+            raise ValueError("Fewer than 3 baselines in BASELINE_RANGE_M")
     log("")
 
     # Horizontal axis
@@ -1061,12 +1155,12 @@ def main():
         if not bins or min(bins) < 0 or max(bins) >= n_bin:
             raise ValueError(f"PLOT_BINS {args.plot_bins} outside 0-{n_bin - 1}")
     label = 'band' if len(bins) == n_bin else 'bins' + '-'.join(map(str, bins))
-    make_plot_set(cache, bins, args, ant_names, x, xlabel, tag, label)
+    make_plot_set(cache, bins, args, ant_names, x, xlabel, tag, label, bl_ok)
 
     if args.per_bin and n_bin > 1:
         for b in range(n_bin):
             log("")
-            make_plot_set(cache, [b], args, ant_names, x, xlabel, tag, f'bin{b:02d}')
+            make_plot_set(cache, [b], args, ant_names, x, xlabel, tag, f'bin{b:02d}', bl_ok)
 
     log("")
     log("Done")

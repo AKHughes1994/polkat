@@ -2,7 +2,7 @@ input_ms:
   data_column: DATA
   sigma_column: SIGMA_SPECTRUM
   weight_column:
-  time_chunk: '250'
+  time_chunk: '72'   # one dE interval per chunk; keep a multiple of every time_interval
   freq_chunk: '256'
   is_bda: false
   group_by:
@@ -56,7 +56,7 @@ solver:
   convergence_criteria: 1e-06
   reference_antenna: 0
 dask:
-  threads: 8  # Controls dask threads i.e. number of chunks processed simultaneously. See docs.
+  threads: 8  # chunks solved at once, a few GB each; fits the smallest (8-CPU, 64 GB) job
   workers: 1
   address:
   scheduler: threads

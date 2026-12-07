@@ -122,6 +122,10 @@ def main():
     step['id'] = 'CL1GC'+code
     syscall = CONTAINER_RUNNER+CASA_CONTAINER+' ' if USE_SINGULARITY else ''
     syscall += gen.generate_syscall_casa(casascript=cfg.OXKAT+'/1GC_05_casa_refcal.py')
+    # CASA can exit 0 without finishing, so the job only passes if refcal wrote its marker
+    marker = cfg.CAL_1GC_DONE_MARKER
+    syscall += (f'\nif [ -f {marker} ]; then echo "1GC CHECK PASSED: found {marker}"; '
+                f'else echo "1GC CHECK FAILED: {marker} not found, 1GC_05_casa_refcal.py did not finish" >&2; exit 1; fi\n')
     step['syscall'] = syscall
     steps.append(step)
     n += 1
