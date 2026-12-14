@@ -1800,25 +1800,21 @@ def extract_polarization_properties(src_name,
 
 def create_polang_raw_file(project_info, src_name, output_dict, timestamp_prefix, is_target):
     """
-    With a polarization angle calibrator (polang_name set), write the RM
-    synthesis input file for every target and for the calibrator itself.
-    Without one, targets get the U/V-merged file instead (create_uvfix_file).
+    Write the uncorrected RM synthesis input file for every target, and for
+    the polarization angle calibrator if there is one (polang_name set).
+    Without one, targets also get the U/V-merged file (create_uvfix_file).
     Format: Freq(Hz) I Q U dI dQ dU (all fluxes in Jy, no header)
     """
-    # Check if polang_name exists and is not empty
-    if 'polang_name' not in project_info or not project_info['polang_name']:
-        return
-
     # RM synthesis needs Q/U
     if 'Q_flux_mJy' not in output_dict.get('CHAN', {}):
         msg('Skipping RM synthesis input file (Stokes-I-only mode)')
         return
 
-    polang_name = project_info['polang_name']
-    is_polang = polang_name.lower() in src_name.lower()
+    polang_name = project_info.get('polang_name', '')
+    is_polang = bool(polang_name) and polang_name.lower() in src_name.lower()
     if not (is_target or is_polang):
-        msg(f'Source {src_name} is neither a target nor the polarization angle calibrator '
-            f'({polang_name}), skipping RM synthesis input file')
+        msg(f'Source {src_name} is neither a target nor the polarization angle calibrator, '
+            'skipping RM synthesis input file')
         return
 
     msg(f'Creating RM synthesis input file ({"polarization angle calibrator" if is_polang else "target"})')
@@ -2149,7 +2145,7 @@ def write_uvfix_rmsynth(rmsynth_fname, rmsynth_arr, V, rms_V, ra_deg, dec_deg, m
 def create_uvfix_file(project_info, src_name, output_dict, timestamp_prefix, is_target):
     """
     No polarization angle calibrator (polang_name empty): write the U/V-merged
-    companion of the RM synthesis input file for a target, from the extracted
+    companion of the target's uncorrected RM synthesis input file, from the extracted
     channel spectra (see write_uvfix_rmsynth). The cross-hand phase fit uses
     Stokes V, and the parallactic angle uses the MFS position and the centre of
     the field's time range, so nothing is written for Stokes-I-only extractions

@@ -399,7 +399,7 @@ CAL_1GC_KFIX_MINSNR = 3.0            # Delay-spectrum S/N below which a re-solve
 # array; a bad pol flags the antenna. The leading refant is never flagged, only reported
 # in the 1GC summary (CAL_1GC_DONE_MARKER).
 CAL_1GC_ANTSCREEN_B0 = True          # Primary B0 bandpass level and band slope, whole observation
-CAL_1GC_ANTSCREEN_B0_NSIGMA = 5.0    # B0 outlier threshold (robust sigma)
+CAL_1GC_ANTSCREEN_B0_NSIGMA = 8.0    # B0 outlier threshold (robust sigma)
 CAL_1GC_ANTSCREEN_TARGETS = True     # Each target per scan (tools/antenna_screen.py)
 CAL_1GC_ANTSCREEN_TARGET_NSIGMA = 10.0  # Target outlier threshold (robust sigma)
 CAL_1GC_ANTSCREEN_MAX_FRAC = 0.1     # Most antennas flagged by one check (B0, or one scan), worst first
