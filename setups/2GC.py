@@ -83,10 +83,11 @@ def main():
     # suffix removed) are resolved to their catalogue name via the XRB name-matching list
     # (gen.resolve_field_name) and compared exactly (case-insensitively), the same 1-to-1
     # lookup RMSYNTH uses, so any alias in that list (e.g. 'GRS1915', 'MAXIJ1848-015') matches.
-    PCAL_INTER_PARAMS_SOURCES = ['J1848-015', 'GRS1915+105', 'EXO1846-031']
+    PCAL_INTER_PARAMS_SOURCES = ['J1848-015', 'GRS1915+105', 'EXO1846-031', '4U1630-472', 'CirX1', 'GRS1739-278']
     PROBLEM_SOURCE_LOCALRMS      = 0.5   # Local-rms strength
     PROBLEM_SOURCE_AUTOMASK      = 4.0   # Auto-mask threshold (sigma)
     PROBLEM_SOURCE_AUTOTHRESHOLD = 1.0   # Auto-threshold (sigma)
+    PROBLEM_SOURCE_MINUV_FACTOR  = 2.5   # Minimum baseline cut (WSC_MINUV_M) multiplied by this for imaging and self-calibration (1.0 = off)
     XRB_NAME_MATCHING = DATA + '/positions/XRB_name_matching.txt'
     pcal_inter_params_names = {gen.resolve_field_name(s, XRB_NAME_MATCHING)[0].lower() for s in PCAL_INTER_PARAMS_SOURCES}
 
@@ -317,6 +318,7 @@ def main():
                 automask = cfg.WSC_INTER_AUTOMASK,
                 autothreshold = cfg.WSC_INTER_AUTOTHRESHOLD)
         pcal_mask_kwargs = {}
+        minuvm = cfg.WSC_MINUV_M   # this field's baseline cut (m), raised below for problem sources
         resolved_fieldname, was_aliased = gen.resolve_field_name(fieldname.split('_scan')[0].strip(), XRB_NAME_MATCHING)
         if was_aliased and resolved_fieldname.lower() in pcal_inter_params_names:
             inter_mask_kwargs = dict(localrms = PROBLEM_SOURCE_LOCALRMS,
@@ -324,6 +326,9 @@ def main():
                     autothreshold = PROBLEM_SOURCE_AUTOTHRESHOLD)
             pcal_mask_kwargs = dict(inter_mask_kwargs, qu_automask_scale = 1.0)
             print(gen.col('Problem Source Masking')+f"WSPMI/WSCMI/WSCMA/WSFUV masking parameters (name list: '{resolved_fieldname}'): localrms={PROBLEM_SOURCE_LOCALRMS}, automask={PROBLEM_SOURCE_AUTOMASK}, autothreshold={PROBLEM_SOURCE_AUTOTHRESHOLD}")
+            if str(minuvm).strip() != '':
+                minuvm = '{:g}'.format(float(minuvm) * PROBLEM_SOURCE_MINUV_FACTOR)
+                print(gen.col('Problem Source UV Cut')+f"Minimum baseline {cfg.WSC_MINUV_M} m x {PROBLEM_SOURCE_MINUV_FACTOR} = {minuvm} m for imaging and self-calibration (full UV images keep no cut)")
 
         # Field-specific kill file
         kill_file = SCRIPTS+'/kill_2GC_jobs_'+filename_fieldname+'.sh'
@@ -631,9 +636,9 @@ def main():
         step['glam_config'] = cfg.GLAM_SMALL
         syscall  = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
         syscall += gen.generate_syscall_breizorro(restoredimage = f"{final_img_prefix}-MFS-image.fits", outfile = finalmask, thresh=breizorro_thresh)[0]
-        # Delete the temporary finalmask image, keeping any masks
+        # Delete the other finalmask products, keeping the masks and the MFS image
         if ENABLE_CLEANUP:
-            syscall += f'\n\nfind {img_dir} -type f -name "{os.path.basename(final_img_prefix)}*" ! -name "*.mask.fits" -delete\n'
+            syscall += f'\n\nfind {img_dir} -type f -name "{os.path.basename(final_img_prefix)}*" ! -name "*.mask.fits" ! -name "*MFS-image.fits" -delete\n'
         step['syscall'] = syscall
         steps.append(step)
         n += 1

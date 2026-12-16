@@ -76,6 +76,11 @@ MAX_I_DRIFT_PIX       = cfg.RMSYN_MAX_I_DRIFT_PIX        # Max pixel drift of fi
 # Cross-hand phase fit on U and V, then (Q, U) rotated from the feed to the sky frame by -2*chi
 UVFIX_MAX_DELAY_NS    = 10.0  # Half-width of the cross-hand delay search, +/- ns
 UVFIX_MIN_SNR         = 6.0   # Coherent S/N below which the fit is flagged unreliable (file still written)
+UVFIX_MIN_NCHAN       = 32    # Coarsest averaged spectrum the delay is fitted on (channels)
+UVFIX_N_RES           = 5     # Number of resolutions, evenly spaced from UVFIX_MIN_NCHAN to WSC_PCAL_CHANNELSOUT
+UVFIX_AVG_NCHAN       = np.unique(np.linspace(min(UVFIX_MIN_NCHAN, cfg.WSC_PCAL_CHANNELSOUT), cfg.WSC_PCAL_CHANNELSOUT,
+                                              UVFIX_N_RES).round().astype(int))  # e.g. 64 channels: 32, 40, 48, 56, 64
+UVFIX_SNR_WEIGHTED    = True  # Pick the S/N-weighted median delay of those fits (False: plain median)
 UVFIX_OBSERVATORY     = EarthLocation.from_geodetic(lon="21:26:35.736", lat="-30:42:44.838",
                                                     height=1059.662443 * u.m)  # MeerKAT site for the parallactic angle
 
@@ -1906,6 +1911,31 @@ def fit_linear_xy_phase(freq_hz, U, V, rms_U, rms_V, max_delay_ns, oversample=8)
     }
 
 
+def average_channels(freq, U, V, rms_U, rms_V, n_out):
+    """Average the spectrum into n_out blocks of adjacent channels, weighted by 1/rms^2 (unchanged if it has n_out channels or fewer)."""
+
+    if len(freq) <= n_out:
+        return freq, U, V, rms_U, rms_V
+    blocks = np.array_split(np.arange(len(freq)), n_out)
+
+    def wmean(x, rms):
+        w = 1.0 / rms ** 2
+        return (np.array([np.sum(x[b] * w[b]) / np.sum(w[b]) for b in blocks]),
+                np.array([np.sum(w[b]) ** -0.5 for b in blocks]))
+
+    U_avg, rms_U_avg = wmean(U, rms_U)
+    V_avg, rms_V_avg = wmean(V, rms_V)
+    return np.array([freq[b].mean() for b in blocks]), U_avg, V_avg, rms_U_avg, rms_V_avg
+
+
+def median_delay_fit(fits, snr_weighted):
+    """The fit with the median delay, each fit weighted by its coherent S/N when snr_weighted (the lower one on a tie)."""
+
+    fits = sorted(fits, key=lambda f: f['tau_s'])
+    weight = np.cumsum([f['snr'] if snr_weighted else 1.0 for f in fits])
+    return fits[int(np.searchsorted(weight, 0.5 * weight[-1]))]
+
+
 def derotate_uv(freq_hz, U, V, rms_U, rms_V, fit):
     """Rotate (U, V) by minus the fitted cross-hand phase; returns derotated U and residual V with propagated errors."""
 
@@ -1962,10 +1992,11 @@ def mad_rms_outlier_channels(rms_arrays, nsigma=5.0):
     return bad
 
 
-def plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_U_alt, rms_V_res, fit, summary):
+def plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_U_alt, rms_V_res, fit, fits, summary):
     """
-    Diagnostics of the cross-hand phase fit, for fits that pass and fits that do not: the delay search
-    with the noise floor and S/N threshold, the phase of (U + iV)^2 with the fitted 2*phi(nu), and the U
+    Diagnostics of the cross-hand phase fit, for fits that pass and fits that do not: the delay search on
+    each averaged spectrum (in units of its noise floor, the chosen median one bold) with the S/N threshold,
+    the phase of (U + iV)^2 of the chosen average with the fitted 2*phi(nu), and the U
     and V spectra before and after derotation (V should be consistent with zero afterwards).
     """
 
@@ -1979,16 +2010,21 @@ def plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_
         fig = plt.figure(figsize=(9, 14), constrained_layout=True)
         ax_per, ax_ph, ax_obs, ax_fix = fig.subplots(4, 1)
 
-        # 1. delay search
-        ax_per.plot(fit['tau_grid_s'] * 1e9, fit['Z_abs'], lw=0.8, color='C0')
-        ax_per.axvline(fit['tau_s'] * 1e9, color='C3', ls='--', label=f'best tau = {fit["tau_s"] * 1e9:.3f} ns')
-        ax_per.axhline(fit['floor'], color='0.5', ls=':', label='noise floor')
-        ax_per.axhline(UVFIX_MIN_SNR * fit['floor'], color='C1', ls='-.', label=f'threshold ({UVFIX_MIN_SNR:g} x floor)')
+        # 1. delay search on each averaged spectrum, scaled to its own noise floor
+        for f in fits:
+            chosen = f is fit
+            line, = ax_per.plot(f['tau_grid_s'] * 1e9, f['Z_abs'] / f['floor'], lw=1.4 if chosen else 0.7,
+                                alpha=1.0 if chosen else 0.6, zorder=3 if chosen else 2,
+                                label=f'{f["n_chan"]} chan: tau = {f["tau_s"] * 1e9:.3f} ns, S/N = {f["snr"]:.1f}'
+                                      + (' (used)' if chosen else ''))
+            ax_per.axvline(f['tau_s'] * 1e9, color=line.get_color(), ls='--', lw=1.4 if chosen else 0.7)
+        ax_per.axhline(1.0, color='0.5', ls=':', label='noise floor')
+        ax_per.axhline(UVFIX_MIN_SNR, color='k', ls='-.', lw=0.8, label=f'threshold (S/N = {UVFIX_MIN_SNR:g})')
         ax_per.set_xlim(-UVFIX_MAX_DELAY_NS, UVFIX_MAX_DELAY_NS)
         ax_per.set_xlabel('Cross-hand delay tau (ns)')
-        ax_per.set_ylabel('|Z(tau)|')
-        ax_per.set_title('Delay search: coherent S/N = %.1f%s%s' % (
-            fit['snr'],
+        ax_per.set_ylabel('|Z(tau)| / noise floor')
+        ax_per.set_title('Delay search: %s median tau = %.3f ns, coherent S/N = %.1f%s%s' % (
+            'S/N-weighted' if UVFIX_SNR_WEIGHTED else 'plain', fit['tau_s'] * 1e9, fit['snr'],
             '' if ok else ' -- below threshold, derotation unreliable',
             ' -- best delay at the edge of the search range' if fit['at_edge'] else ''), fontsize=9)
         ax_per.legend(loc='best', fontsize=8)
@@ -1999,7 +2035,8 @@ def plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_
         rgba   = np.tile(to_rgba('C0'), (len(weight), 1))
         rgba[:, 3] = alpha
         psi_model = 2.0 * fit['phi0_rad'] + 4.0 * np.pi * fit['tau_s'] * (fit['freq_used_hz'] - fit['nu_ref_hz'])
-        ax_ph.scatter(fused, np.degrees(np.angle(fit['z'])), c=rgba, s=10, label='phase of (U+iV)^2')
+        ax_ph.scatter(fused, np.degrees(np.angle(fit['z'])), c=rgba, s=10,
+                      label=f'phase of (U+iV)^2 ({fit["n_chan"]}-channel average)')
         ax_ph.scatter(fused, np.degrees(np.angle(np.exp(1j * psi_model))), c='C3', s=2, label='fitted 2*phi(nu)')
         ax_ph.set_ylim(-190, 190)
         ax_ph.set_yticks(range(-180, 181, 90))
@@ -2024,7 +2061,7 @@ def plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_
         ax_fix.set_xlabel('Frequency (GHz)')
 
         fig.suptitle('%s: %d channel(s) used, %d MAD-clipped' % (
-            os.path.basename(out_png), fit['n_chan'], summary['n_mad_clipped']), fontsize=9)
+            os.path.basename(out_png), summary['n_chan_used'], summary['n_mad_clipped']), fontsize=9)
         fig.savefig(out_png, dpi=100)
         plt.close(fig)
     except Exception as e:
@@ -2047,6 +2084,10 @@ def write_uvfix_rmsynth(rmsynth_fname, rmsynth_arr, V, rms_V, ra_deg, dec_deg, m
     are excluded from the fit and dropped from the companion file, as are
     channels with non-finite U or V.
 
+    The delay is fitted on the spectrum averaged to each of UVFIX_AVG_NCHAN
+    channels, and the fit with the median delay (S/N-weighted when
+    UVFIX_SNR_WEIGHTED) derotates every remaining channel.
+
     Outputs, alongside rmsynth_fname (<base> = rmsynth_fname minus '.txt'):
         <base>_UVfix.txt       freq, I, Q, U, dI, dQ, dU after the cross-hand
                                phase and parallactic angle corrections; written
@@ -2068,19 +2109,29 @@ def write_uvfix_rmsynth(rmsynth_fname, rmsynth_arr, V, rms_V, ra_deg, dec_deg, m
     rms_V       = np.asarray(rms_V, dtype=float)
 
     mad_clipped = mad_rms_outlier_channels([rmsynth_arr[4], rmsynth_arr[5], rmsynth_arr[6], rms_V])
-    use = ~mad_clipped & np.isfinite(rmsynth_arr[3]) & np.isfinite(V)
+    use = (~mad_clipped & np.isfinite(rmsynth_arr[3]) & np.isfinite(V)
+           & (rmsynth_arr[6] > 0) & (rms_V > 0))
 
     freq, I, Q, U, rms_I, rms_Q, rms_U = rmsynth_arr[:, use]
     V, rms_V = V[use], rms_V[use]
 
-    fit = fit_linear_xy_phase(freq, U, V, rms_U, rms_V, UVFIX_MAX_DELAY_NS)
+    # Delay fitted on each averaged spectrum; the median one is applied to every channel
+    fits = [f for f in (fit_linear_xy_phase(*average_channels(freq, U, V, rms_U, rms_V, n), UVFIX_MAX_DELAY_NS)
+                        for n in UVFIX_AVG_NCHAN) if f is not None]
+    fit = median_delay_fit(fits, UVFIX_SNR_WEIGHTED) if fits else None
 
     summary = {
         'max_delay_ns'   : UVFIX_MAX_DELAY_NS,
         'min_snr'        : UVFIX_MIN_SNR,
         'n_chan_total'   : int(len(use)),
         'n_mad_clipped'  : int(mad_clipped.sum()),
+        'n_chan_used'    : int(use.sum()),
+        'snr_weighted_median': UVFIX_SNR_WEIGHTED,
+        'delay_fits'     : [{'n_chan_avg': f['n_chan'], 'tau_ns': f['tau_s'] * 1e9, 'coherent_snr': f['snr'],
+                             'at_search_edge': f['at_edge']} for f in fits],
     }
+    for f in fits:
+        msg(f'  U/V fix: {f["n_chan"]}-channel average: tau = {f["tau_s"] * 1e9:.3f} ns, coherent S/N = {f["snr"]:.1f}')
     if mad_clipped.any():
         msg(f'  U/V fix: excluding {int(mad_clipped.sum())}/{len(use)} MAD-clipped channels (outlier RMS)')
 
@@ -2094,7 +2145,7 @@ def write_uvfix_rmsynth(rmsynth_fname, rmsynth_arr, V, rms_V, ra_deg, dec_deg, m
             'xy_phase_turns_across_band': float(abs(fit['tau_s']) * (freq.max() - freq.min())),
             'coherent_snr': fit['snr'],
             'noise_floor' : fit['floor'],
-            'n_chan_used' : fit['n_chan'],
+            'n_chan_avg_used': fit['n_chan'],
             'at_search_edge': fit['at_edge'],
             'status'      : 'ok' if fit['snr'] >= UVFIX_MIN_SNR else 'coherent S/N below threshold',
         })
@@ -2133,7 +2184,7 @@ def write_uvfix_rmsynth(rmsynth_fname, rmsynth_arr, V, rms_V, ra_deg, dec_deg, m
         msg(f'  U/V-merged RM synthesis file NOT written: {summary["status"]}')
 
     if fit is not None:
-        plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_U_alt, rms_V_res, fit, summary)
+        plot_uvfix_diagnostics(out_png, freq, U, V, rms_U, rms_V, U_alt, V_res, rms_U_alt, rms_V_res, fit, fits, summary)
         msg(f'  U/V fix diagnostics written: {out_png}')
     elif os.path.exists(out_png):
         os.remove(out_png)
