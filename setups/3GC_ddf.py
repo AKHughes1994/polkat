@@ -185,6 +185,8 @@ def main():
 
     if cfg.DDF_POLMODE != 'I' and cfg.DDF_DECONVMODE.lower() != 'hogbom':
         sys.exit(gen.col('DDF_POLMODE')+f"{cfg.DDF_POLMODE} needs polarised CLEAN, which DDFacet only does with DDF_DECONVMODE = 'hogbom' (set to '{cfg.DDF_DECONVMODE}')")
+    if cfg.DDF_MASK == 'auto' and cfg.DDF_DECONVMODE.lower() == 'hogbom':
+        sys.exit(gen.col('DDF_MASK')+"DDFacet only automasks with SSD/HMP. Set DDF_MASK = '2gc', a FITS mask path, or '' for no mask")
     if cfg.KMS_POLMODE != 'Scalar' and cfg.DDF_POLMODE == 'I':
         print(gen.col('WARNING')+f'KMS_POLMODE = {cfg.KMS_POLMODE} with a Stokes I only DicoModel (DDF_POLMODE = I):')
         print(gen.col()+'the leakage terms will absorb real Q/U. Use DDF_POLMODE = IQUV for full-Jones solves.')
@@ -272,6 +274,18 @@ def main():
         else:
             print(gen.col('DD rounds')+'killMS full-Jones only (CAL_3GC_DDF_SCALAR_FIRST = False)')
 
+        # Clean mask: an input FITS mask is cut to the DDFacet grid before the first pass
+        mask_in = (cfg.WSC_MASK or cfg.IMAGES+f'/img_{myms}_datablind-MFS-image.mask.fits') if cfg.DDF_MASK == '2gc' else cfg.DDF_MASK
+        if mask_in in ('', 'auto'):
+            ddf_mask = mask_in
+            print(gen.col('DDF mask')+('none' if mask_in == '' else 'DDFacet automask'))
+        elif not o.isfile(mask_in):
+            print(gen.col('DDF mask')+f'{mask_in} not found (DDF_MASK = {cfg.DDF_MASK}), skipping')
+            continue
+        else:
+            ddf_mask = cfg.IMAGES+f'/img_{ddf_ms}_{cfg.CAL_3GC_DDF_IMG_STEM}.mask.fits'
+            print(gen.col('DDF mask')+f'{mask_in}, cut to the DDFacet grid as {ddf_mask}')
+
         filename_targetname = gen.scrub_target_name(targetname)
         code = gen.get_target_code(targetname)
         if code in codes:
@@ -353,7 +367,7 @@ def main():
             if cfg.DDF_BEAM != '':
                 print(gen.col('WARNING')+'A FITS beam on sky-frame data is applied in the feed basis; off-axis Q/U will be approximate')
 
-        ddf_common = dict(ncpu = ddf_ncpu, applypjones = feed_frame)
+        ddf_common = dict(ncpu = ddf_ncpu, applypjones = feed_frame, mask = ddf_mask)
         kms_common = dict(ncpu = ddf_ncpu, applypjones = feed_frame, debugpdb = 0, dobar = 0)
         ddf_pfx = CONTAINER_RUNNER + DDFACET_CONTAINER+' ' if USE_SINGULARITY else ''
         kms_pfx = CONTAINER_RUNNER + KILLMS_CONTAINER+' ' if USE_SINGULARITY else ''
@@ -376,7 +390,10 @@ def main():
         step['id'] = 'DDCMA'+code
         step['slurm_config'] = cfg.SLURM_HIGHMEM
         step['pbs_config'] = cfg.PBS_WSCLEAN
-        step['syscall'] = with_cleanshm(ddf_pfx, gen.generate_syscall_ddfacet(mspattern = ddf_ms,
+        mask_call = ''
+        if ddf_mask not in ('', 'auto'):
+            mask_call = ddf_pfx + f'python-ddfkms {TOOLS}/ddf_mask.py {mask_in} {ddf_mask} {cfg.DDF_NPIX} {cfg.DDF_CELL} || exit 1\n'
+        step['syscall'] = mask_call + with_cleanshm(ddf_pfx, gen.generate_syscall_ddfacet(mspattern = ddf_ms,
                     imgname = img_di,
                     polmode = model_polmode,
                     nband = cfg.DDF_NBAND_MODEL,

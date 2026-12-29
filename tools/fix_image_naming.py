@@ -1,5 +1,6 @@
 import os
 import random
+import re
 import sys
 import glob
 import subprocess
@@ -12,6 +13,26 @@ sys.path.append(o.abspath(o.join(o.dirname(sys.modules[__name__].__file__), ".."
 def msg(txt):
     stamp = time.strftime(' %Y-%m-%d %H:%M:%S | ')
     print(stamp + txt)
+
+
+def merge_pol_groups(prefix):
+    """Move the files of QU/IV passes run as parallel jobs (<prefix>_pg<pols>...) back to <prefix>..."""
+    files = sorted(glob.glob(f'{prefix}_pg*'))
+    if not files:
+        return
+    msg(f'Merging {len(files)} file(s) from separately run QU/IV passes')
+    merged = set()
+    for old in files:
+        new = prefix + re.sub(r'^_pg[IQUV]+', '', old[len(prefix):])
+        if new in merged:
+            if old.endswith('-psf.fits'):        # every pass makes the same PSF; keep one
+                os.remove(old)
+            else:
+                msg(f'WARNING: {os.path.basename(new)} already made by another pass; left {os.path.basename(old)}')
+            continue
+        os.replace(old, new)                     # overwrites any file left by an earlier run
+        merged.add(new)
+    msg(f'Merged {len(merged)} file(s)')
 
 
 def fix_names(prefix, totchan):
@@ -229,6 +250,7 @@ def main():
     msg(f'Running fix_image_naming for prefix: {prefix}')
     msg(f'Total channels expected: {totchan}')
 
+    merge_pol_groups(prefix)
     fix_names(prefix, totchan)
 
 

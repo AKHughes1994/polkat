@@ -139,6 +139,7 @@ def main():
     INFRASTRUCTURE, CONTAINER_PATH = gen.set_infrastructure(['', args.infra])
     USE_SINGULARITY = cfg.USE_SINGULARITY
     CONTAINER_RUNNER = 'singularity exec ' if CONTAINER_PATH is not None else ''
+    PARALLEL = gen.parallel_imaging(INFRASTRUCTURE)   # each wsclean call as its own parallel job; cluster runs only
 
     PYTHON3_CONTAINER = gen.get_container(CONTAINER_PATH, cfg.PYTHON3_PATTERN, USE_SINGULARITY)
     WSCLEAN_CONTAINER = gen.get_container(CONTAINER_PATH, cfg.WSCLEAN_PATTERN, USE_SINGULARITY)
@@ -178,7 +179,7 @@ def main():
         step['pbs_config'] = cfg.PBS_WSCLEAN
         absmem = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
         prefix = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
-        syscall = ''
+        step['syscall'] = ''
         imcall = gen.generate_syscall_wsclean(mslist=ms_list,
                 imgname=blind_img_prefix,
                 datacol=datacol,
@@ -198,16 +199,13 @@ def main():
                 maxuvm='',
                 sourcelist=False,
                 absmem=absmem)
-        for call in imcall:
-            syscall += prefix + call + '\n\n'
-        step['syscall'] = syscall
-        steps.append(step)
-        n += 1
+        dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+        n = len(steps)
 
         step = {}
         step['step'] = n
         step['comment'] = 'Make extended-structure cleaning mask'
-        step['dependency'] = n - 1
+        step['dependency'] = dep
         step['id'] = 'MASKX' + code
         syscall = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
         breizorro_call, mask = gen.generate_syscall_breizorro(
@@ -227,7 +225,7 @@ def main():
     step['pbs_config'] = cfg.PBS_WSCLEAN
     absmem = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
     prefix = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
-    syscall = ''
+    step['syscall'] = ''
     imcall = gen.generate_syscall_wsclean(mslist=ms_list,
             imgname=final_img_prefix,
             datacol=datacol,
@@ -241,24 +239,26 @@ def main():
             maxuvl='',
             minuvm='',
             maxuvm='',
+            polnames=PARALLEL,
             absmem=absmem)
-    for call in imcall:
-        syscall += prefix + call + '\n\n'
-    step['syscall'] = syscall
-    steps.append(step)
-    n += 1
+    dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+    n = len(steps)
 
-    if cfg.WSC_MAX_CHANNELS < cfg.WSC_PCAL_CHANNELSOUT or cfg.WSC_HOMOGENIZEBEAM:
+    # Assemble channel chunks, merge QU/IV passes run as separate jobs, and homogenize
+    homogenize_ext = cfg.WSC_MAX_CHANNELS < cfg.WSC_PCAL_CHANNELSOUT or cfg.WSC_HOMOGENIZEBEAM
+    if homogenize_ext or isinstance(dep, list):
         step = {}
         step['step'] = n
         step['comment'] = 'Homogenize the extended-image resolution across frequency channels'
-        step['dependency'] = n - 1
+        step['dependency'] = dep
         step['id'] = 'HOEFN' + code
         prefix = CONTAINER_RUNNER + PYTHON3_CONTAINER + ' ' if USE_SINGULARITY else ''
         syscall = prefix + f'python3 {TOOLS}/fix_image_naming.py {cfg.WSC_PCAL_CHANNELSOUT} {final_img_prefix}\n\n'
-        syscall += prefix + f'python3 {TOOLS}/homogenize_beams.py {final_img_prefix}'
+        if homogenize_ext:
+            syscall += prefix + f'python3 {TOOLS}/homogenize_beams.py {final_img_prefix}'
         step['syscall'] = syscall
         steps.append(step)
+        dep = n
         n += 1
 
     if not cfg.SKIP_PB:
@@ -268,7 +268,7 @@ def main():
             step = {}
             step['step'] = n
             step['comment'] = 'Apply primary beam correction to the extended image'
-            step['dependency'] = n - 1
+            step['dependency'] = dep
             step['id'] = 'PBEFN' + code
             syscall = ''
             images = [f'{final_img_prefix}-MFS-image.fits']
@@ -301,10 +301,7 @@ def main():
 
         nd = step['id']
         id_list.append(nd)
-        if step['dependency'] is not None:
-            dependency = steps[step['dependency']]['id']
-        else:
-            dependency = None
+        dependency = gen.dependency_ids(steps, step['dependency'])
         syscall = step['syscall']
         slurm_config = step['slurm_config'] if 'slurm_config' in step.keys() else cfg.SLURM_DEFAULTS
         pbs_config = step['pbs_config'] if 'pbs_config' in step.keys() else cfg.PBS_DEFAULTS

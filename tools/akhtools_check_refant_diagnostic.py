@@ -28,7 +28,7 @@ import matplotlib.pyplot as plt
 
 CORR_TYPE_NAMES = {9: 'XX', 10: 'XY', 11: 'YX', 12: 'YY'}
 POLS = ('XX', 'YY')
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 PASS_COLOUR = '#1e9e6a'
 FAIL_COLOUR = '#c62828'
@@ -57,21 +57,26 @@ MEMORY_FRACTION = 0.3
 # Analysis (free to change, the cache is reused)
 TIME_AVG = 1                      # integrations averaged before solving (raise for faint fields)
 MIN_CHAN_FRAC = 0.5               # a bin needs this fraction of its channels unflagged
-COHERENCE_MIN = 0.5               # |scan-mean phasor| / n needed to use a baseline/bin
+BASELINE_RANGE_M = None           # (min, max) projected uv distance in m, as the calibration uvrange; None = all
+STEP_NOISE_MAX_DEG = 30.0         # baseline/bin used only if its phase noise per integration is below this (unwrap safe)
 MIN_BASELINES = 4                 # an antenna needs this many valid baselines at a time/bin
-JUMP_WINDOW = 4                   # integrations each side for step detection
+SCREEN_PLANE = True               # remove a robust phase plane (offset + E/N gradient) per integration: atmosphere
+JUMP_WINDOW = 8                   # integrations each side for the step fit (line + step, so drift is removed)
 SOLVE_CHUNK = 4096                # (time, bin, corr) solves per batch, memory control
 
 # Pass/fail and ranking
-PRESENT_MIN = 0.8                 # fraction of integrations solved, in every scan
+PRESENT_DEFICIT_MAX = 0.2         # fail if, in any scan, solved fraction is this far below the array median
 FLAG_EXCESS_MAX = 0.1             # fail if flag_frac exceeds the array median by more than this
-JUMP_SIGMA = 8.0                  # a jump fails if jump_sig > this ...
-JUMP_MIN_DEG = 2.0                # ... and the step exceeds this
+JUMP_SIGMA = 8.0                  # a jump fails if significant against the antenna's own noise ...
+JUMP_REL_SIGMA = 5.0              # ... and a robust outlier against the array's jumps in that scan
 SCORE_WEIGHTS = {'phase_excess': 2.0, 'xy_excess': 2.0, 'amp_excess': 1.0,
-                 'delay_rms': 1.0, 'closure': 1.0, 'flag_frac': 1.0}
-SCORE_FLOORS = {'phase_excess': 0.5, 'xy_excess': 0.5, 'amp_excess': 0.5,   # minimum scale of
-                'delay_rms': 5.0, 'closure': 0.5, 'flag_frac': 0.02}       # each z, metric units
-PREFER_CENTRAL = True             # radius breaks ties within 0.5 in score
+                 'delay_rms': 1.0, 'closure': 1.0, 'flag_frac': 1.0, 'n_baselines': 1.0}
+SCORE_FLOORS = {'phase_excess': 0.2, 'xy_excess': 0.5, 'amp_excess': 0.5,   # minimum scale of each z;
+                'delay_rms': 5.0, 'closure': 0.5, 'flag_frac': 0.02,       # phase_excess is a ratio
+                'n_baselines': 2.0}                                        # to the radial trend
+LOW_IS_BAD = ('n_baselines',)     # scored on deficit below the median, not excess
+RADIAL_METRICS = ('phase_excess',)  # scored relative to a robust fit vs radius (atmosphere grows outward)
+PREFER_CENTRAL = False            # radius tie-break; off, since core antennas lose baselines to uvrange cuts and see more RFI
 N_RECOMMEND = 5
 
 # Output
@@ -88,11 +93,12 @@ def get_config():
         data_column=DATA_COLUMN, chan_bins=CHAN_BINS, chan_range=CHAN_RANGE,
         cache_dir=CACHE_DIR, overwrite_cache=OVERWRITE_CACHE, memory_fraction=MEMORY_FRACTION,
         time_avg=max(int(TIME_AVG), 1), min_chan_frac=MIN_CHAN_FRAC,
-        coherence_min=COHERENCE_MIN, min_baselines=MIN_BASELINES,
+        baseline_range_m=BASELINE_RANGE_M, step_noise_max=np.radians(STEP_NOISE_MAX_DEG),
+        min_baselines=MIN_BASELINES, screen_plane=SCREEN_PLANE,
         jump_window=max(int(JUMP_WINDOW), 1), solve_chunk=SOLVE_CHUNK,
-        present_min=PRESENT_MIN, flag_excess_max=FLAG_EXCESS_MAX, jump_sigma=JUMP_SIGMA,
-        jump_min_deg=JUMP_MIN_DEG, score_weights=dict(SCORE_WEIGHTS),
-        score_floors=dict(SCORE_FLOORS),
+        present_deficit_max=PRESENT_DEFICIT_MAX, flag_excess_max=FLAG_EXCESS_MAX, jump_sigma=JUMP_SIGMA,
+        jump_rel_sigma=JUMP_REL_SIGMA, score_weights=dict(SCORE_WEIGHTS),
+        score_floors=dict(SCORE_FLOORS), low_is_bad=LOW_IS_BAD, radial_metrics=RADIAL_METRICS,
         prefer_central=PREFER_CENTRAL, n_recommend=N_RECOMMEND,
         save_dir=SAVE_DIR, log_dir=LOG_DIR, output_suffix=OUTPUT_SUFFIX,
         make_grids=MAKE_GRIDS, printing=PRINTING)
@@ -268,7 +274,7 @@ def cache_path(args, field_id, field_name, chan_lo, chan_hi):
 
 def build_cache(args, field_id, slots, chan_freq, chan_lo, chan_hi):
     """Sum of unflagged vis and unflagged-channel count per (int, baseline, bin, XX/YY)."""
-    cols = [args.data_column, "FLAG", "ANTENNA1", "ANTENNA2", "SCAN_NUMBER", "TIME"]
+    cols = [args.data_column, "FLAG", "ANTENNA1", "ANTENNA2", "SCAN_NUMBER", "TIME", "UVW"]
     ds_all = xds_from_ms(args.ms_file, columns=cols,
                          taql_where=f"FIELD_ID=={field_id} AND ANTENNA1!=ANTENNA2",  # no autos
                          group_cols=["DATA_DESC_ID"])                              # one dataset per SPW
@@ -277,8 +283,8 @@ def build_cache(args, field_id, slots, chan_freq, chan_lo, chan_hi):
     ds = ds_all[0]
     data_col = getattr(ds, args.data_column).data      # lazy (row, chan, corr)
     flag_col = ds.FLAG.data
-    ant1, ant2, scan, time = dask.compute(ds.ANTENNA1.data, ds.ANTENNA2.data,
-                                          ds.SCAN_NUMBER.data, ds.TIME.data)
+    ant1, ant2, scan, time, uvw = dask.compute(ds.ANTENNA1.data, ds.ANTENNA2.data,
+                                               ds.SCAN_NUMBER.data, ds.TIME.data, ds.UVW.data)
     n_rows = len(ant1)
     if n_rows == 0:
         raise RuntimeError("No cross-correlation rows for this field")
@@ -305,6 +311,8 @@ def build_cache(args, field_id, slots, chan_freq, chan_lo, chan_hi):
     vis = np.zeros((n_t * n_bl, n_bin, 2), dtype=np.complex64)
     cnt = np.zeros((n_t * n_bl, n_bin, 2), dtype=np.uint16)
     row_cell = row_t * n_bl + row_bl
+    uvdist = np.full(n_t * n_bl, np.nan, dtype=np.float32)
+    uvdist[row_cell] = np.hypot(uvw[:, 0], uvw[:, 1])  # projected, m, as CASA uvrange
 
     # row block size from memory budget (~48 B per chan x corr in flight)
     bytes_per_row = (chan_hi - chan_lo) * len(slots) * 48
@@ -330,7 +338,7 @@ def build_cache(args, field_id, slots, chan_freq, chan_lo, chan_hi):
     return {
         'vis': vis.reshape(n_t, n_bl, n_bin, 2),
         'cnt': cnt.reshape(n_t, n_bl, n_bin, 2),
-        'times': times, 't_scan': t_scan,
+        'times': times, 't_scan': t_scan, 'uvdist': uvdist.reshape(n_t, n_bl),
         'baselines': baselines.astype(np.int32),
         'bin_freq': bin_freq, 'bin_nchan': bin_nchan.astype(np.int32),
     }
@@ -398,8 +406,15 @@ def robust_sigma(x, axis=None):
     return 1.4826 * np.nanmedian(np.abs(x - med), axis=axis)   # MAD -> Gaussian sigma
 
 
+def step_filter(window):
+    """Weights giving the step h in a local fit x = a + b*j + h*[j >= 0], j = -w..w-1."""
+    j = np.arange(-window, window)
+    A = np.stack([np.ones_like(j), j, (j >= 0).astype(int)], axis=1).astype(float)
+    return np.linalg.pinv(A)[2]                          # row for h; drift (a, b) absorbed
+
+
 def series_metrics(x, window):
-    """rms, white noise, excess, max step, step significance along axis 0 (time)."""
+    """rms, white noise, excess, step and its significance along axis 0 (time)."""
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         n_ok = np.isfinite(x).sum(axis=0)
@@ -407,15 +422,20 @@ def series_metrics(x, window):
         white = robust_sigma(np.diff(x, axis=0), axis=0) / np.sqrt(2)   # lag-1 diffs see only white noise
         excess = np.sqrt(np.clip(rms ** 2 - white ** 2, 0, None))      # drift/steps above noise
         n_t = x.shape[0]
-        jump = np.zeros(x.shape[1:])
+        jump = np.full(x.shape[1:], np.nan)
+        jump_sig = np.full(x.shape[1:], np.nan)
         if n_t >= 2 * window:
-            # median of next window minus median of previous, at every split point
-            steps = [np.nanmedian(x[t:t + window], axis=0) - np.nanmedian(x[t - window:t], axis=0)
-                     for t in range(window, n_t - window + 1)]
-            jump = np.nanmax(np.abs(np.array(steps)), axis=0)
-        # sd of a difference of two window medians: 1.2533 sigma sqrt(2/w)
-        sig_step = 1.2533 * white * np.sqrt(2.0 / window)
-        jump_sig = np.where(sig_step > 0, jump / sig_step, np.nan)
+            # step at every split point from a local line + step fit, so smooth atmospheric drift
+            # does not register; windows containing a gap give NaN
+            p = step_filter(window)
+            win = np.lib.stride_tricks.sliding_window_view(x, 2 * window, axis=0)   # (n_split, ..., 2w)
+            h = np.einsum('...j,j->...', win, p)
+            sig = np.abs(h) / (white * np.linalg.norm(p))                         # h noise = white |p|
+            sig = np.where(np.isfinite(sig), sig, -1)
+            best = np.argmax(sig, axis=0)                                         # most significant split
+            jump = np.abs(np.take_along_axis(h, best[None], axis=0)[0])
+            jump_sig = np.take_along_axis(sig, best[None], axis=0)[0]
+            jump_sig[jump_sig < 0] = np.nan
     bad = n_ok < max(3, 2 * window if n_t >= 2 * window else 3)
     for arr in (rms, white, excess, jump, jump_sig):
         arr[bad] = np.nan
@@ -434,11 +454,42 @@ def time_average(vis, cnt, t_index, n_avg):
     return v, c, t
 
 
-def analyse_scan(vis, cnt, bin_nchan, bin_freq, inc_d, inc_s, Md, Ms, n_ant, args):
+def remove_plane(theta, east, north, clip=3.0, iters=3):
+    """Subtract a robust plane in (east, north) over antennas, last axis; returns residual (NaN kept)."""
+    X = np.stack([np.ones_like(east), east / 1e3, north / 1e3], axis=1)       # (n_ant, 3), km
+    w = np.isfinite(theta).astype(float)
+    y = np.nan_to_num(theta)
+    for _ in range(iters):
+        A = np.einsum('...a,ai,aj->...ij', w, X, X)                          # normal matrices
+        b = np.einsum('...a,ai,...a->...i', w, X, y)
+        ok = (w.sum(axis=-1) >= 5)[..., None]                                # need >3 antennas to fit a plane
+        A = np.where(ok[..., None], A, np.eye(3))
+        coef = np.linalg.solve(A, b[..., None])[..., 0]
+        res = y - coef @ X.T
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            r_ = np.where(w > 0, res, np.nan)
+            s_ = 1.4826 * np.nanmedian(np.abs(r_ - np.nanmedian(r_, axis=-1, keepdims=True)), axis=-1,
+                                       keepdims=True)
+        w = np.isfinite(theta) & (np.abs(res) <= clip * np.maximum(s_, 1e-3))  # one bad antenna drops out
+        w = w.astype(float)
+    return np.where(np.isfinite(theta) & ok, res, np.nan)
+
+
+def unwrap_time(ph, ok):
+    """Unwrap along axis 0 across flagged gaps (gap held at last valid value, so it adds no jump)."""
+    idx = np.where(ok, np.arange(ph.shape[0]).reshape((-1,) + (1,) * (ph.ndim - 1)), 0)
+    idx = np.maximum.accumulate(idx, axis=0)             # index of last valid sample
+    filled = np.take_along_axis(ph, idx, axis=0)
+    return np.where(ok, np.unwrap(filled, axis=0), np.nan)
+
+
+def analyse_scan(vis, cnt, inrange, bin_nchan, bin_freq, inc_d, inc_s, Md, Ms, n_ant, args, east, north):
     """Antenna phase/amp series and stability metrics for one scan; arrays (n_t, n_bl, n_bin, 2)."""
     n_t, n_bl, n_bin, n_p = vis.shape
-    # bin usable if enough channels unflagged
+    # bin usable if enough channels unflagged, and baseline inside the calibration uv range
     ok = cnt >= np.maximum(1, np.round(args.min_chan_frac * bin_nchan))[None, None, :, None]
+    ok &= inrange[:, :, None, None]
     with np.errstate(invalid='ignore', divide='ignore'):
         V = np.where(ok, vis / np.maximum(cnt, 1), np.nan)   # mean vis per bin
         amp = np.abs(V)
@@ -446,13 +497,18 @@ def analyse_scan(vis, cnt, bin_nchan, bin_freq, inc_d, inc_s, Md, Ms, n_ant, arg
     ok &= np.isfinite(u) & (amp > 0)
     u = np.where(ok, u, 0)
     n_ok = ok.sum(axis=0)
-    m = u.sum(axis=0)                                        # scan-mean phasor per baseline/bin
-    with np.errstate(invalid='ignore', divide='ignore'):
-        coh = np.abs(m) / np.maximum(n_ok, 1)                # 1 = phase constant over scan
-    use = (coh >= args.coherence_min) & (n_ok >= 3)          # drop wrapped / noise-dominated
+    m = u.sum(axis=0)                                        # scan-mean phasor, for scan_step
+    # unwrap in time, so long baselines whose atmospheric phase wanders past 180 deg do not wrap
+    ph = unwrap_time(np.angle(np.where(ok, u * np.conj(m)[None], 1)), ok)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        noise = robust_sigma(np.diff(ph, axis=0), axis=0) / np.sqrt(2)   # per-integration phase noise
+    use = (noise < args.step_noise_max) & (n_ok >= 3)        # unwrap only trustworthy well below 180 deg
     ok &= use[None]
-    # phase about scan mean: kills instrumental offsets and source structure
-    dphi = np.angle(u * np.conj(m)[None])
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        # phase about scan median: kills instrumental offsets and source structure
+        dphi = ph - np.nanmedian(np.where(ok, ph, np.nan), axis=0, keepdims=True)
     with np.errstate(invalid='ignore', divide='ignore'):
         la = np.log(np.where(ok, amp, np.nan))
         dlog = la - np.nanmean(la, axis=0, keepdims=True)    # log-amp about scan mean
@@ -482,6 +538,11 @@ def analyse_scan(vis, cnt, bin_nchan, bin_freq, inc_d, inc_s, Md, Ms, n_ant, arg
         resid2[c0:c1] = np.where(keep, r ** 2, 0)
         keep_all[c0:c1] = keep
     theta = theta.reshape(n_t, n_bin, n_p, n_ant)
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        th_gauge = np.degrees(np.nanmean(theta, axis=1))    # median gauge, kept for the jump test: array's
+    if args.screen_plane:                                    # jumps cluster tightly, so a lone step stands out
+        theta = remove_plane(theta, east, north)             # per (t, bin, hand): common term + gradient out
     gain = gain.reshape(n_t, n_bin, n_p, n_ant)
 
     # closure: rms residual per baseline, then median over each antenna's baselines
@@ -514,22 +575,27 @@ def analyse_scan(vis, cnt, bin_nchan, bin_freq, inc_d, inc_s, Md, Ms, n_ant, arg
         delay_ps = 1e12 * delay / (2 * np.pi)                 # rad/Hz -> ps
         delay_rms = np.sqrt(np.nanmean((delay_ps - np.nanmean(delay_ps, axis=0)) ** 2, axis=0))
 
-    p_rms, p_white, p_exc, p_jump, p_jsig = series_metrics(th_bb, args.jump_window)
+    p_rms, p_white, p_exc, _, _ = series_metrics(th_bb, args.jump_window)        # stability, screen removed
+    _, _, _, p_jump, p_jsig = series_metrics(th_gauge, args.jump_window)         # steps, median gauge
     _, _, a_exc, _, _ = series_metrics(g_bb, args.jump_window)
     _, _, xy_exc, _, _ = series_metrics(th_bb[:, 0] - th_bb[:, 1], args.jump_window)  # X-Y phase stability
 
-    # flagged fraction over the antenna's baselines (missing rows count as flagged)
-    tot = cnt.sum(axis=(0, 2)).astype(float)                  # (n_bl, 2)
-    full = n_t * bin_nchan.sum()
-    flag_frac = 1.0 - (tot.T @ np.abs(inc_d)) / (full * np.abs(inc_d).sum(axis=0))  # (2, n_ant)
+    # flagged fraction over the antenna's in-range samples (missing rows count as flagged)
+    tot = (cnt * inrange[:, :, None, None]).sum(axis=(0, 2)).astype(float)   # (n_bl, 2)
+    full = inrange.sum(axis=0) * bin_nchan.sum()              # in-range channel-integrations per baseline
+    with np.errstate(invalid='ignore', divide='ignore'):
+        flag_frac = 1.0 - (tot.T @ np.abs(inc_d)) / (full @ np.abs(inc_d))[None]  # (2, n_ant), NaN if none
     present = np.isfinite(th_bb).mean(axis=0)                 # fraction of integrations solved
+    # baselines actually used per antenna: median over (t, bin), worse hand
+    kb = keep_all.reshape(n_t, n_bin, n_p, n_bl).astype(float) @ np.abs(inc_d)   # (t, bin, 2, ant)
+    n_baselines = np.nanmin(np.median(kb.reshape(-1, n_p, n_ant), axis=0), axis=0)
 
     return {
         'th_bb': th_bb, 'g_bb': g_bb, 'delay_ps': delay_ps,
         'phase_rms': p_rms, 'phase_white': p_white, 'phase_excess': p_exc,
         'jump': p_jump, 'jump_sig': p_jsig, 'amp_excess': a_exc,
         'delay_rms': delay_rms, 'xy_excess': xy_exc, 'closure': closure,
-        'flag_frac': flag_frac, 'present': present, 'bin_excess': bin_excess,
+        'flag_frac': flag_frac, 'present': present, 'bin_excess': bin_excess, 'n_baselines': n_baselines,
         'scan_mean': m, 'scan_use': use,                      # kept for scan_step
     }
 
@@ -556,7 +622,8 @@ METRICS = ['phase_excess', 'phase_white', 'jump', 'jump_sig', 'amp_excess', 'del
            'xy_excess', 'closure', 'flag_frac', 'present', 'scan_step']
 UNITS = {'phase_excess': 'deg', 'phase_white': 'deg', 'jump': 'deg', 'jump_sig': '',
          'amp_excess': '%', 'delay_rms': 'ps', 'xy_excess': 'deg', 'closure': 'deg',
-         'flag_frac': '', 'present': '', 'scan_step': 'deg', 'radius_m': 'm', 'score': ''}
+         'flag_frac': '', 'present': '', 'scan_step': 'deg', 'radius_m': 'm', 'score': '',
+         'n_baselines': '', 'phase_excess_rel': 'x radial trend'}
 
 
 def aggregate(scan_results, steps, n_ant):
@@ -574,6 +641,8 @@ def aggregate(scan_results, steps, n_ant):
         agg['xy_excess'] = np.nanmedian(per_scan['xy_excess'], axis=0)
         per_scan['present'] = np.array([np.nanmin(r['present'], axis=0) for r in scan_results])
         agg['present'] = np.nanmin(per_scan['present'], axis=0)                # must be there every scan
+        per_scan['n_baselines'] = np.array([r['n_baselines'] for r in scan_results])
+        agg['n_baselines'] = np.nanmin(per_scan['n_baselines'], axis=0)        # worst scan
         if steps:
             st = np.array([np.nanmax(np.abs(s), axis=0) for s in steps])
             agg['scan_step'] = np.sqrt(np.nanmean(st ** 2, axis=0))           # rms over scan pairs
@@ -586,26 +655,57 @@ def rank(agg, per_scan, radius, args):
     """Hard pass/fail, then score (lower better), ties within 0.5 broken by radius."""
     n_ant = len(radius)
     reasons = [[] for _ in range(n_ant)]
-    worst_present = agg['present']
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         flag_ref = np.nanmedian(agg['flag_frac'])                             # array level, RFI common to all
+        pres = np.nan_to_num(per_scan['present'])                             # (scan, ant), absent = 0
+        deficit = np.nanmedian(per_scan['present'], axis=1, keepdims=True) - pres   # vs array, per scan
+        # jump size relative to the array in the same scan: common steps (atmosphere) raise the median
+        jd_all = per_scan['jump']
+        j_med = np.nanmedian(jd_all, axis=1, keepdims=True)
+        j_mad = 1.4826 * np.nanmedian(np.abs(jd_all - j_med), axis=1, keepdims=True)
+        jump_z = (jd_all - j_med) / np.maximum(j_mad, 0.1)                # 0.1 deg floor on the spread
     for a in range(n_ant):
-        if not np.isfinite(worst_present[a]) or worst_present[a] < args.present_min:
-            reasons[a].append(f"present {worst_present[a]:.2f} < {args.present_min:g} in some scan")
+        if not np.isfinite(agg['phase_excess'][a]) and not np.any(pres[:, a] > 0):
+            reasons[a].append("no solutions in any scan")                   # absent, or nothing in uv range
+            continue
+        worst = int(np.argmax(deficit[:, a]))
+        if deficit[worst, a] > args.present_deficit_max:
+            reasons[a].append(f"present {pres[worst, a]:.2f} vs array {pres[worst, a] + deficit[worst, a]:.2f} "
+                              f"in scan index {worst}")
         excess = agg['flag_frac'][a] - flag_ref                               # flags beyond the array's
         if np.isfinite(excess) and excess > args.flag_excess_max:
             reasons[a].append(f"flag_frac {agg['flag_frac'][a]:.2f} = array {flag_ref:.2f} "
                               f"+ {excess:.2f} > {args.flag_excess_max:g}")
         js, jd = per_scan['jump_sig'][:, a], per_scan['jump'][:, a]
-        hit = (js > args.jump_sigma) & (jd > args.jump_min_deg)               # significant AND large
+        hit = (js > args.jump_sigma) & (jump_z[:, a] > args.jump_rel_sigma)   # significant AND unusual
         if np.any(hit):
-            reasons[a].append(f"jump {np.nanmax(jd[hit]):.1f} deg ({np.nanmax(js[hit]):.0f} sigma)")
+            reasons[a].append(f"jump {np.nanmax(jd[hit]):.1f} deg ({np.nanmax(js[hit]):.0f} sigma own noise, "
+                              f"{np.nanmax(jump_z[hit, a]):.0f} sigma vs array)")
     passed = np.array([not r for r in reasons])
+
+    # atmosphere grows with distance from the centre: score these as ratio to a robust radial trend
+    for k in args.radial_metrics:
+        x = agg[k]
+        lr = np.log10(np.maximum(radius, 50.0))                               # clip so the centre is finite
+        ok = np.isfinite(x) & (x > 0)
+        rel = np.full(n_ant, np.nan)
+        if ok.sum() >= 5:
+            keep = ok.copy()
+            for _ in range(5):                                                # fit, drop points well above it
+                c = np.polyfit(lr[keep], np.log10(x[keep]), 1)
+                res = np.log10(np.where(ok, x, 1)) - np.polyval(c, lr)
+                s_ = 1.4826 * np.median(np.abs(res[keep] - np.median(res[keep])))
+                new = ok & (res <= 3 * max(s_, 0.05))
+                if np.array_equal(new, keep):
+                    break
+                keep = new
+            rel[ok] = 10 ** res[ok]
+        agg[f'{k}_rel'] = rel
 
     score = np.zeros(n_ant)
     for k, wgt in args.score_weights.items():
-        x = agg[k]
+        x = agg[f'{k}_rel'] if k in args.radial_metrics else agg[k]
         ok = np.isfinite(x)
         if ok.sum() < 3:
             continue
@@ -614,7 +714,7 @@ def rank(agg, per_scan, radius, args):
         mad = max(1.4826 * np.median(np.abs(x[ok] - med)), args.score_floors.get(k, 0.0))
         if mad <= 0:
             continue
-        z = np.where(ok, (x - med) / mad, 3.0)                                # missing counts as bad
+        z = np.where(ok, ((med - x) if k in args.low_is_bad else (x - med)) / mad, 3.0)   # missing = bad
         score += wgt * np.clip(z, 0, None)                                    # only worse than median
     order = sorted(range(n_ant), key=lambda a: (not passed[a], score[a]))
     if args.prefer_central:
@@ -642,8 +742,8 @@ def style_axis(ax):
 
 
 def plot_ranking(agg, score, passed, recommended, ant_names, radius, title, path):
-    keys = ['score', 'phase_excess', 'xy_excess', 'amp_excess', 'delay_rms', 'closure',
-            'jump', 'flag_frac', 'present', 'scan_step', 'radius_m']
+    keys = ['score', 'phase_excess', 'phase_excess_rel', 'xy_excess', 'amp_excess', 'delay_rms', 'closure',
+            'jump', 'flag_frac', 'n_baselines', 'present', 'scan_step', 'radius_m']
     vals = dict(agg, score=score, radius_m=radius)
     ants = np.arange(len(ant_names))
     cols = [PASS_COLOUR if a in recommended else (FAIL_COLOUR if not passed[a] else NEUTRAL_COLOUR)
@@ -752,8 +852,9 @@ def plot_array_map(east, north, score, passed, recommended, ant_names, title, pa
 
 
 def write_ranking(order, agg, score, passed, reasons, radius, ant_names, recommended, path, header):
-    keys = ['score', 'phase_excess', 'phase_white', 'xy_excess', 'amp_excess', 'delay_rms',
-            'closure', 'jump', 'jump_sig', 'flag_frac', 'present', 'scan_step', 'radius_m']
+    keys = ['score', 'phase_excess', 'phase_excess_rel', 'phase_white', 'xy_excess', 'amp_excess',
+            'delay_rms', 'closure', 'jump', 'jump_sig', 'flag_frac', 'n_baselines', 'present',
+            'scan_step', 'radius_m']
     vals = dict(agg, score=score, radius_m=radius)
     with open(path, 'w') as f:
         for line in header:
@@ -807,6 +908,8 @@ def main():
     log(f"  MS: {args.ms_file}")
     log(f"  Fields: {', '.join(f'{n} ({i})' for i, n in fields)}")
     log(f"  Column: {args.data_column}   bins: {args.chan_bins}   time average: {args.time_avg}")
+    uvr = args.baseline_range_m
+    log(f"  uv range: {'all' if uvr is None else f'{uvr[0]:g}-{uvr[1]:g} m projected'}")
     log(f"  Dask threads: {n_cpu} [{cpu_src}]")
     log(f"  Log: {log_file}")
     log("")
@@ -840,7 +943,10 @@ def main():
             if len(ti) < 2 * args.jump_window:          # too short for step detection
                 log(f"  scan {scan}: {len(ti)} integrations, too few, skipped")
                 continue
-            res = analyse_scan(vis, cnt, cache['bin_nchan'], bin_freq, inc_d, inc_s, Md, Ms, n_ant, args)
+            uvd = cache['uvdist'][ti]                    # projected uv distance at each (averaged) integration
+            inrange = np.ones(uvd.shape, dtype=bool) if uvr is None else (uvd >= uvr[0]) & (uvd <= uvr[1])
+            res = analyse_scan(vis, cnt, inrange, cache['bin_nchan'], bin_freq, inc_d, inc_s, Md, Ms,
+                               n_ant, args, east, north)
             res['times'] = cache['times'][ti]
             scan_results.append(res)
             scan_labels.append(f'{field_name[:10]} s{scan}')
@@ -866,10 +972,13 @@ def main():
     order, passed, score, reasons = rank(agg, per_scan, radius, args)
     recommended = [a for a in order if passed[a]][:args.n_recommend]   # usable as a CASA refant list
 
-    header = [f"MS {args.ms_file}", f"fields {', '.join(n for _, n in fields)}; column {args.data_column}",
+    header = [f"MS {args.ms_file}", f"fields {', '.join(n for _, n in fields)}; column {args.data_column}; "
+              f"uv range {'all' if uvr is None else f'{uvr[0]:g}-{uvr[1]:g} m'}",
+              "phase_excess scored as phase_excess_rel, ratio to a robust fit vs radius (atmosphere)",
               f"{len(scan_results)} scans; per-scan worse of XX/YY, median over scans (jump max, present min)",
-              f"fail if present < {args.present_min:g}, flag_frac > array median + {args.flag_excess_max:g}, "
-              f"or jump > {args.jump_min_deg:g} deg at > {args.jump_sigma:g} sigma",
+              f"fail if present < array median - {args.present_deficit_max:g} in any scan, "
+              f"flag_frac > array median + {args.flag_excess_max:g}, "
+              f"or jump > {args.jump_sigma:g} sigma own noise and > {args.jump_rel_sigma:g} sigma vs array",
               "score = sum of weighted robust z above array median, lower is better: "
               + ', '.join(f'{k} x{v:g}' for k, v in args.score_weights.items())]
     base = os.path.join(args.save_dir, f'{tag}{args.output_suffix}')
@@ -880,9 +989,9 @@ def main():
     for i, a in enumerate(order[:max(args.n_recommend, 10)]):
         status = 'REC ' if a in recommended else ('pass' if passed[a] else 'FAIL')
         log(f"  {i + 1:2d} {ant_names[a]:<6s} {status} score {score[a]:5.1f}  "
-            f"phase_exc {agg['phase_excess'][a]:.2f} deg  xy_exc {agg['xy_excess'][a]:.2f} deg  "
+            f"phase_exc {agg['phase_excess'][a]:.2f} deg (x{agg['phase_excess_rel'][a]:.2f} trend)  xy_exc {agg['xy_excess'][a]:.2f} deg  "
             f"amp_exc {agg['amp_excess'][a]:.2f}%  delay {agg['delay_rms'][a]:.0f} ps  "
-            f"flag {agg['flag_frac'][a]:.2f}  r {radius[a]:.0f} m")
+            f"flag {agg['flag_frac'][a]:.2f}  n_bl {agg['n_baselines'][a]:.0f}  r {radius[a]:.0f} m")
     failed = [a for a in range(n_ant) if not passed[a]]
     if failed:
         log("FAILED")

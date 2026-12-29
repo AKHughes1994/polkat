@@ -324,7 +324,7 @@ XF_REFERENCE_PHASE = ''  # Resolve the +/-180 deg degeneracy: each unflagged cha
 XF_OVERRIDE_TABLE  = ''  # If non-empty, replace the solved Xf table with this path before
                           # applycal.  Useful for importing a pre-computed table from another
                           # run (e.g. from global_crosshand_phase.py).
-                          # Empty string = use the solved table.
+                          # Empty string = use the solved table.s
 
 # -----------------------------------------------------------------------
 # DEPRECATED — parameters below are not used by tools/manual_XF_solver_v2.py.
@@ -361,7 +361,7 @@ CAL_1GC_REFANT_SNR_SELECT = True     # After cal flagging, solve per-scan delay 
 # array; a bad pol flags the antenna. The leading refant is never flagged, only reported
 # in the 1GC summary (CAL_1GC_DONE_MARKER).
 CAL_1GC_ANTSCREEN_B0 = True          # Primary B0 bandpass level and band slope, whole observation
-CAL_1GC_ANTSCREEN_B0_NSIGMA = 5.0    # B0 outlier threshold (robust sigma)
+CAL_1GC_ANTSCREEN_B0_NSIGMA = 8.0    # B0 outlier threshold (robust sigma)
 CAL_1GC_ANTSCREEN_TARGETS = False    # Each target per scan (tools/antenna_screen.py)
 CAL_1GC_ANTSCREEN_TARGET_NSIGMA = 10.0  # Target outlier threshold (robust sigma)
 CAL_1GC_ANTSCREEN_MAX_FRAC = 0.1     # Most antennas flagged by one check (B0, or one scan), worst first
@@ -557,10 +557,9 @@ CAL_QC_SAFEGUARD = True
 # Stage 1: K delay_and_offset -- per-antenna delay + phase offset, whole band, 8 integrations
 CAL_2GC_YAML_STAGE1 = DATA+'/quartical/2GC_delay.yaml'
 
-# Stage 2: G phase per feed (every integration, 16 channels) + A amplitude shared by X and Y
-# (8 integrations, 64 channels), so amplitude self-cal cannot change Q/U/V.
-# TEMPORARY default while testing; 2GC_phase.yaml is phase only
-CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase_scalaramp.yaml'
+# Stage 2: G phase only. 2GC_phase_scalaramp.yaml adds an amplitude shared by X and Y
+# (cannot change Q/U/V), but it absorbs intrinsic variability of a variable target
+CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase.yaml'
 
 # Other templates in data/quartical/ (point either stage at one, or copy and edit):
 #   2GC_ampphase.yaml     G complex (full 2x2 amplitude + phase), 4 integrations x 64 channels
@@ -668,6 +667,13 @@ WSC_CAL_CHANNELSOUT   = WSC_DMASK_CHANNELSOUT  # Calibrator images (secondaries 
 # multiple times in channel-range blocks of WSC_MAX_CHANNELS, then the results are
 # assembled into a full cube. Must divide evenly into both PRE_NCHANS and channels-out.
 WSC_MAX_CHANNELS = 64
+
+# Cluster runs only (SLURM/PBS; node runs are unchanged): submit each wsclean call
+# (channel chunk x QU/IV pass; for SNAP, also each scan) as its own job, so they run at
+# the same time on different nodes. Each job reorders into its own temp directory under
+# WSC_TEMPDIR, made at the start of the job and deleted at the end.
+WSC_PARALLEL_JOBS = True
+WSC_TEMPDIR       = CWD+'/WSCLEAN_TMP'   # inside CWD, so the containers can see it
 
 # Spectral polynomial fitting across output channels (-fit-spectral-pol N)
 # Applied during deconvolution to constrain spectral index. 0 = disabled.
@@ -977,13 +983,13 @@ CAL_3GC_DDF_SCALAR_FIRST = False # True adds a scalar killMS + DDFacet round bef
 # [Image size and memory]
 # Grid memory ~ (NPIX x PADDING)^2 x bands x Stokes, and the FFT peak is ~3x that:
 # the final IQUV pass must fit in SLURM_HIGHMEM['MEM']
-DDF_NPIX = 6000                  # pixels (DDFacet rounds to an FFT-friendly size, here 6075); smaller than 2GC
+DDF_NPIX = WSC_IMSIZE            # pixels, as 2GC (DDFacet rounds to the nearest odd FFT size: 8500 -> 8505)
 DDF_CELL = float(str(WSC_CELLSIZE).replace('asec', ''))  # arcsec, as 2GC
 DDF_PADDING = 1.4                # facet padding (DDFacet default 1.7)
 
 # [Stokes and frequency bands]
 DDF_POLMODE = WSC_POL            # final image Stokes (IQUV, as 2GC); polarised CLEAN needs DDF_DECONVMODE = 'hogbom'
-DDF_NBAND = WSC_PCAL_CHANNELSOUT # final image bands (as the 2GC pcalmask image)
+DDF_NBAND = 8                    # final image bands; 64 bands at the 2GC image size needs ~870 GB
 DDF_NDEGRIDBAND = DDF_NBAND      # final-pass predict bands
 DDF_NBAND_MODEL = 8              # model-image bands. The model is Stokes I with a Scalar solve, DDF_POLMODE otherwise;
                                  # with IFull raise this for high-RM fields (Q/U are straight lines between bands)
@@ -995,7 +1001,7 @@ CAL_3GC_DDF_FULL_DT = 30         # main solve interval (minutes)
 CAL_3GC_DDF_FULL_NCHANSOLS = DDF_NBAND_MODEL    # main solve bands; killMS predicts the model at these, so keep 1:1
 CAL_3GC_DDF_SCALAR_DT = 5        # scalar-first round interval (minutes)
 CAL_3GC_DDF_SCALAR_NCHANSOLS = DDF_NBAND_MODEL  # scalar-first round bands, 1:1 with the model
-KMS_SOLVERTYPE = 'kafca'
+KMS_SOLVERTYPE = 'KAFCA'           # KAFCA or CohJones; killMS 1.0 is case-sensitive
 KMS_NITERKF = 9
 KMS_COVQ = 0.05
 KMS_UVMINMAX = '{:.4f},{:.4f}'.format(_3GC_UVMIN_KM, _3GC_UVMAX_KM)  # km, as the 2GC solve
@@ -1031,7 +1037,8 @@ DDF_SSD_DECONVPEAKFACTOR = 0.001 # SSD settings, used with DDF_DECONVMODE = 'SSD
 DDF_SSD_MAXMAJORITER = 3
 DDF_SSD_MAXMINORITER = 120000
 DDF_SSD_ENLARGEDATA = 0
-DDF_MASK = 'auto'                # 'auto' automasks; 'fits' uses the first *.mask.fits here; or a FITS mask path
+DDF_MASK = '2gc'                 # '2gc' = the 2GC mask (WSC_MASK, else the datablind breizorro mask); or a FITS mask path.
+                                 # Either is cut to the DDFacet grid. '' = no mask; 'auto' only works with SSD/HMP, not hogbom
 DDF_MASKSIGMA = WSC_AUTOMASK     # automask threshold (sigma)
 
 # [Weighting and UV range] (as 2GC; the inner Tukey taper has no DDFacet equivalent)
@@ -1200,7 +1207,7 @@ SNAP_POL = True # Bool for whether or not to do full polarisation snapshot image
 SNAP_IMSIZE = 2560 # Image size of snapshot images (not the model image)
 SNAP_MODELIDENTIFIER = 'pcalmask' # identifier for image name following oxkat/polkat conventions
 SNAP_MODELMASK = '' # Point to mask for initial model creation (or just don't delete the pcalmask model)
-SNAP_DECONV = False # Deconvolve during the snapshot imaging process? -- rarely necessary
+SNAP_DECONV = True # Deconvolve during the snapshot imaging process
 SNAP_DECONVMASK = '' # mask to use when doing snapshot imaging and deconvolving
 SNAP_RESTORE_MFS_ONLY = False # Only restore the MFS model image from the snapshot imaging, rather than also outputting the per-channel snapshot images
 

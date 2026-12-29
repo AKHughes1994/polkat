@@ -45,6 +45,7 @@ def main():
 
     INFRASTRUCTURE, CONTAINER_PATH = gen.set_infrastructure(sys.argv)
     CONTAINER_RUNNER = 'singularity exec ' if CONTAINER_PATH is not None else ''
+    PARALLEL = gen.parallel_imaging(INFRASTRUCTURE)   # each wsclean call as its own parallel job; cluster runs only
 
     PYTHON3_CONTAINER   = gen.get_container(CONTAINER_PATH, cfg.PYTHON3_PATTERN,   USE_SINGULARITY)
     CASA_CONTAINER      = gen.get_container(CONTAINER_PATH, cfg.CASA_PATTERN,      USE_SINGULARITY)
@@ -214,7 +215,7 @@ def main():
         step['pbs_config']   = cfg.PBS_WSCLEAN
         absmem = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
         prefix = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
-        syscall = ''
+        step['syscall'] = ''
         imcall = gen.generate_syscall_wsclean(
             mslist        = [calms],
             imgname       = blind_img_prefix,
@@ -234,16 +235,13 @@ def main():
             maxuvl        = maxuvl,
             maxuvm        = maxuvm,
             absmem        = absmem)
-        for call in imcall:
-            syscall += prefix + call + '\n\n'
-        step['syscall'] = syscall
-        steps.append(step)
-        n += 1
+        dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+        n = len(steps)
 
         step = {}
         step['step']       = n
         step['comment']    = f'Make cleaning mask for {fieldname}'
-        step['dependency'] = n - 1
+        step['dependency'] = dep
         step['id']         = 'MKMSK' + code
         syscall  = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
         syscall += gen.generate_syscall_breizorro(
@@ -264,7 +262,7 @@ def main():
         step['pbs_config']   = cfg.PBS_WSCLEAN
         absmem = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
         prefix  = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
-        syscall = ''
+        step['syscall'] = ''
         imcall  = gen.generate_syscall_wsclean(
             mslist            = [calms],
             imgname           = data_img_prefix,
@@ -288,31 +286,30 @@ def main():
             threshold         = False,
             nomodel           = True,
             sourcelist        = False,
+            polnames          = PARALLEL,
             absmem            = absmem)
-        for call in imcall:
-            syscall += prefix + call + '\n\n'
-        step['syscall'] = syscall
-        steps.append(step)
-        n += 1
+        dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+        n = len(steps)
 
-        # ---- fix_image_naming if needed ------------------------------------------
-        if cfg.WSC_MAX_CHANNELS < cfg.WSC_CAL_CHANNELSOUT:
+        # ---- fix_image_naming if needed (chunks, or QU/IV passes run as separate jobs)
+        if cfg.WSC_MAX_CHANNELS < cfg.WSC_CAL_CHANNELSOUT or isinstance(dep, list):
             step = {}
             step['step']       = n
             step['comment']    = f'Fix image naming for {fieldname}'
-            step['dependency'] = n - 1
+            step['dependency'] = dep
             step['id']         = 'FXDMA' + code
             prefix  = CONTAINER_RUNNER + PYTHON3_CONTAINER + ' ' if USE_SINGULARITY else ''
             syscall = prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_CAL_CHANNELSOUT} {data_img_prefix}'
             step['syscall'] = syscall
             steps.append(step)
+            dep = n
             n += 1
 
         # ---- Predict + optional mod_model_selfcal (V-only, mask as spatial) ------
         step = {}
         step['step']       = n
         step['comment']    = f'Run wsclean-predict on data model for {fieldname}'
-        step['dependency'] = n - 1
+        step['dependency'] = dep
         step['id']         = 'PRDMA' + code
         step['slurm_config'] = cfg.SLURM_PREDICT
         step['pbs_config']   = cfg.PBS_WSCLEAN
@@ -390,7 +387,7 @@ def main():
         step['pbs_config']   = cfg.PBS_WSCLEAN
         absmem  = gen.absmem_helper(step, INFRASTRUCTURE, cfg.WSC_ABSMEM)
         prefix  = CONTAINER_RUNNER + WSCLEAN_CONTAINER + ' ' if USE_SINGULARITY else ''
-        syscall = ''
+        step['syscall'] = ''
         imcall  = gen.generate_syscall_wsclean(
             mslist            = [calms],
             imgname           = pcal_img_prefix,
@@ -413,25 +410,26 @@ def main():
             threshold         = False,
             nomodel           = True,
             sourcelist        = False,
+            polnames          = PARALLEL,
             absmem            = absmem)
-        for call in imcall:
-            syscall += prefix + call + '\n\n'
-        step['syscall'] = syscall
-        steps.append(step)
-        n += 1
+        dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+        n = len(steps)
 
         # ---- fix_image_naming + homogenize for final image ----------------------
-        if cfg.WSC_MAX_CHANNELS < cfg.WSC_CAL_CHANNELSOUT:
+        homogenize_cal = cfg.WSC_MAX_CHANNELS < cfg.WSC_CAL_CHANNELSOUT
+        if homogenize_cal or isinstance(dep, list):
             step = {}
             step['step']       = n
             step['comment']    = f'Fix naming and homogenize final image for {fieldname}'
-            step['dependency'] = n - 1
+            step['dependency'] = dep
             step['id']         = 'HODSC' + code
             prefix  = CONTAINER_RUNNER + PYTHON3_CONTAINER + ' ' if USE_SINGULARITY else ''
             syscall  = prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_CAL_CHANNELSOUT} {pcal_img_prefix}\n\n'
-            syscall += prefix + f'python3 {cfg.TOOLS}/homogenize_beams.py {pcal_img_prefix}'
+            if homogenize_cal:
+                syscall += prefix + f'python3 {cfg.TOOLS}/homogenize_beams.py {pcal_img_prefix}'
             step['syscall'] = syscall
             steps.append(step)
+            dep = n
             n += 1
 
         # Only make Plin images
@@ -442,7 +440,7 @@ def main():
         step = {}
         step['step']       = n
         step['comment']    = f'Make polarization intensity images for {fieldname}'
-        step['dependency'] = n - 1
+        step['dependency'] = dep
         step['id']         = 'MKLPI' + code
         syscall  = CONTAINER_RUNNER + PYTHON3_CONTAINER + ' ' if USE_SINGULARITY else ''
         syscall += f'python3 {cfg.TOOLS}/make_pol_images.py {cfg.IMAGES} {fieldname} {only_Plin}'
@@ -507,7 +505,7 @@ def main():
             if step['dependency'] is None:
                 dependency = split_step['id']
             else:
-                dependency = steps[step['dependency']]['id']
+                dependency = gen.dependency_ids(steps, step['dependency'])
 
             syscall = step['syscall']
             slurm_config = step.get('slurm_config', cfg.SLURM_DEFAULTS)

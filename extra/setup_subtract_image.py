@@ -62,6 +62,7 @@ def main():
         CONTAINER_RUNNER='singularity exec '
     else:
         CONTAINER_RUNNER=''
+    PARALLEL = gen.parallel_imaging(INFRASTRUCTURE)   # each wsclean call as its own parallel job; cluster runs only
 
     PYTHON3_CONTAINER = gen.get_container(CONTAINER_PATH,cfg.PYTHON3_PATTERN,USE_SINGULARITY)
     CASA_CONTAINER = gen.get_container(CONTAINER_PATH,cfg.CASA_PATTERN,USE_SINGULARITY)
@@ -261,30 +262,30 @@ def main():
                 mask = cfg.SUB_MASK,
                 nomodel = True,
                 sourcelist = False,
+                polnames = PARALLEL,
                 absmem = absmem,
                 **extra)
-        syscall = ''
-        for call in imcall:
-            syscall += wsc_pfx + call + '\n\n'
-        step['syscall'] = syscall
-        steps.append(step)
-        n += 1
+        step['syscall'] = ''
+        dep = gen.add_wsclean_steps(steps, step, imcall, wsc_pfx, PARALLEL)
+        n = len(steps)
 
         # ----------------------------------------------------------------------
         # 4. Naming and beam homogenisation, primary beam, linear polarisation
         # ----------------------------------------------------------------------
 
         blocks = maxchan < chanout
-        if blocks or cfg.WSC_HOMOGENIZEBEAM:
+        if blocks or cfg.WSC_HOMOGENIZEBEAM or isinstance(dep, list):
             step = {}
             step['step'] = n
             step['comment'] = 'Fix block naming and homogenise the resolution across channels'
-            step['dependency'] = n - 1
+            step['dependency'] = dep
             step['id'] = 'SUHOM'+code
             syscall  = py_pfx + f'python3 {TOOLS}/fix_image_naming.py {chanout} {sub_img_prefix}\n\n'
-            syscall += py_pfx + f'python3 {TOOLS}/homogenize_beams.py {sub_img_prefix}'
+            if blocks or cfg.WSC_HOMOGENIZEBEAM:
+                syscall += py_pfx + f'python3 {TOOLS}/homogenize_beams.py {sub_img_prefix}'
             step['syscall'] = syscall
             steps.append(step)
+            dep = n
             n += 1
 
         if not cfg.SKIP_PB:
@@ -297,7 +298,7 @@ def main():
             step = {}
             step['step'] = n
             step['comment'] = f'Apply primary beam correction to the {targetname} central MFS images'
-            step['dependency'] = n - 1
+            step['dependency'] = dep
             step['id'] = 'SUPBC'+code
             syscall = ''
             for image in images:
@@ -342,7 +343,7 @@ def main():
         for step in steps:
             step_id = step['id']
             id_list.append(step_id)
-            dependency = steps[step['dependency']]['id'] if step['dependency'] is not None else None
+            dependency = gen.dependency_ids(steps, step['dependency'])
             run_command = gen.job_handler(syscall = step['syscall'],
                             jobname = step_id,
                             infrastructure = INFRASTRUCTURE,

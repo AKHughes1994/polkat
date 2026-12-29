@@ -51,7 +51,7 @@ def main():
     # MeerKAT
     obs_lat = -30.71323598930457
     obs_lon = 21.443001467965008
-    loc = EarthLocation.from_geodetic(obs_lat,obs_lon) #,obs_height,ellipsoid)
+    loc = EarthLocation.from_geodetic(lon=obs_lon*u.deg, lat=obs_lat*u.deg)   # astropy order is (lon, lat)
 
 
     myms = sys.argv[1].rstrip('/')

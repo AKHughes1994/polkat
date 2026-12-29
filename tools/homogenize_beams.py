@@ -26,9 +26,11 @@ For each image group (the whole prefix, or each time interval
 3. For each channel, pypher builds the kernel taking its beam to the target
    beam. The beam images given to pypher, and so the kernel, are
    max(KERNEL_MIN_SIZE, KERNEL_BMAJ_FACTOR x target BMAJ) pixels across,
-   rounded up to odd. The residual is convolved with that kernel and the
-   model with the target beam: their sum is ``<name>-image.homogenized.fits`` and the
-   convolved residual ``<name>-residual.homogenized.fits``.
+   rounded up to odd. The residual is convolved with that kernel and
+   rescaled so its robust noise (MAD) matches the original residual's; the
+   model is convolved with the target beam. Their sum is
+   ``<name>-image.homogenized.fits`` and the rescaled residual
+   ``<name>-residual.homogenized.fits``.
 4. Without a WSClean MFS, each Stokes gets a pseudo-MFS image, the per-pixel
    median of its usable homogenized channels with NaN pixels ignored.
 5. The run ends with a summary of channels, Stokes and pseudo-MFS images.
@@ -573,14 +575,34 @@ def beam_keywords(beam):
     return {'BMAJ': a / FWHM_TO_SIGMA, 'BMIN': b / FWHM_TO_SIGMA, 'BPA': float(np.degrees(theta - 0.5 * np.pi))}
 
 
+def robust_noise(image):
+    """
+    Robust noise of an image: its MAD about the median, scaled to a Gaussian sigma.
+
+    Parameters
+    ----------
+    image : ndarray
+        Image; NaN pixels are ignored.
+
+    Returns
+    -------
+    float
+        1.4826 x median(|image - median(image)|); NaN if every pixel is NaN.
+    """
+    return 1.4826 * float(bn.nanmedian(np.abs(image - bn.nanmedian(image))))
+
+
 def homogenize_channel(psf, beam):
     """
     Homogenize every Stokes image of one channel (or of the WSClean MFS).
 
     pypher builds the kernel taking the channel beam to the target beam; an
     existing ``<name>-psf.kernel.fits`` is reused. The residual is convolved
-    with the kernel and the model with the target beam, and their sum is the
-    homogenized image. Each image's output is checked for non-finite pixels
+    with the kernel and multiplied by the ratio of its robust noise before
+    and after (logged per Stokes and stored in header RESSCALE; 1 if either
+    noise is not positive), and the
+    model is convolved with the target beam: their sum is the homogenized
+    image. Each image's output is checked for non-finite pixels
     and their cause: fftconvolve spreads even one non-finite input pixel
     across the whole image. Runs in a worker process, so it stays at module
     level.
@@ -634,6 +656,7 @@ def homogenize_channel(psf, beam):
 
     kernel = get_image(kernel_path)
     images = sorted(im for im in glob.glob(f'{stem}*-image.fits') if '-Plin-' not in im and '-Ptot-' not in im)
+    scales = []                            # residual rescaling per Stokes, for the log
     for im in images:
         out = im.replace('image.fits', 'image.homogenized.fits')
         try:
@@ -647,7 +670,12 @@ def homogenize_channel(psf, beam):
             bad_in = {name: int(np.count_nonzero(~np.isfinite(arr)))
                       for name, arr in (('model', model), ('residual', residual), ('kernel', kernel))}
             residual_new = fftconvolve(residual, kernel, mode='same')
+            noise_pre, noise_post = robust_noise(residual), robust_noise(residual_new)
+            scale = noise_pre / noise_post if noise_pre > 0 and noise_post > 0 else 1.0   # restores the pre-convolution noise
+            residual_new *= scale
             image_new    = fftconvolve(model, target, mode='same') + residual_new
+            stokes = im[len(stem):-len('-image.fits')].lstrip('-') or 'I'
+            scales.append(f'{stokes} x{scale:.3f} ({noise_pre * 1e6:.1f} -> {noise_post * 1e6:.1f} uJy/beam)')
 
             n_bad = int(np.count_nonzero(~np.isfinite(image_new)))
             if n_bad == 0:
@@ -663,6 +691,7 @@ def homogenize_channel(psf, beam):
 
             out_header = fits.getheader(im)
             out_header.update(beam_keywords(beam))
+            out_header['RESSCALE'] = (scale, 'residual noise renormalisation factor')
             out_header['HISTORY'] = 'Beam homogenized using pypher kernel'
             create_fits(image_new.astype(np.float32), out_header, out)
             create_fits(residual_new.astype(np.float32), out_header,
@@ -675,7 +704,9 @@ def homogenize_channel(psf, beam):
     kernel_px = f'{kernel.shape[0]} px' if kernel is not None else 'unreadable'
     result['message'] = (f'Homogenized {os.path.basename(stem)}: {len(images)} image(s), '
                          f'target beam {size} px, kernel {kernel_px}'
-                         + (' (existing kernel)' if reused else ''))
+                         + (' (existing kernel)' if reused else '')
+                         + ('; residual rescaled (noise before -> after convolution): ' + ', '.join(scales)
+                            if scales else ''))
     return result
 
 

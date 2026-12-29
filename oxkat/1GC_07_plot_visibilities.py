@@ -90,7 +90,8 @@ def main():
         '--xaxis BASELINE,BASELINE,BASELINE,BASELINE --yaxis CORRECTED_DATA:amp:XX,CORRECTED_DATA:amp:YY,CORRECTED_DATA:phase:XX,CORRECTED_DATA:phase:YY',
         '--xaxis FREQ,FREQ --yaxis CORRECTED_DATA:amp:YX,CORRECTED_DATA:amp:XY',
         '--xaxis BASELINE,BASELINE,BASELINE,BASELINE --yaxis CORRECTED_DATA:amp:YX,CORRECTED_DATA:amp:XY,CORRECTED_DATA:phase:YX,CORRECTED_DATA:phase:XY',
-        '--xaxis uv,uv,uv,uv --yaxis CORRECTED_DATA:amp:XX,CORRECTED_DATA:amp:YY,CORRECTED_DATA:phase:XX,CORRECTED_DATA:phase:YY']
+        '--xaxis uv,uv,uv,uv --yaxis CORRECTED_DATA:amp:XX,CORRECTED_DATA:amp:YY,CORRECTED_DATA:phase:XX,CORRECTED_DATA:phase:YY',
+        '--xaxis uv,uv,uv,uv --yaxis CORRECTED_DATA:amp:YX,CORRECTED_DATA:amp:XY,CORRECTED_DATA:phase:YX,CORRECTED_DATA:phase:XY']
 
     # Targets are plotted without phase, so their plot list drops every phase
     # y-axis along with the x-axis it was paired with.

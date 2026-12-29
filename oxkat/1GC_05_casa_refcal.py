@@ -218,35 +218,54 @@ CAL_VIS_EXTEND_GROWAROUND  = False # mode='extend' growaround
 CAL_VIS_EXTEND_FLAGNEARTIME = False # mode='extend' flagneartime
 CAL_VIS_EXTEND_FLAGNEARFREQ = False # mode='extend' flagnearfreq
 
-# Andrew's custom hacky flagger (tools/basedflagger.py) -- extra pass run on the
+# Last flagging step, on the targets and every calibrator: a flag on any one
+# correlation flags all of them. extendpols only; nothing grows in time or frequency.
+FINAL_EXTENDPOLS = True
+
+# ------- BASED flagger: Andrew's custom hacky flagger, an extra pass run on the
 # primary (after its first-stage flag), the polang cal, each secondary, and
 # each target. Off by default.
+
+# --- General (both methods)
 BASED_FLAGGER = False
-BASED_FLAGGER_CORRELATION_PRODUCTS = 'XX,YY,XY,YX'
-BASED_FLAGGER_ANTENNA_FLAG_CAP = 2
-BASED_FLAGGER_OUTLIER_MODE = 'mixed'
 
-# Test phase as well as amplitude. basedflagger runs the phase pass on the
-# parallel hands only, whatever correlations are selected above.
-BASED_FLAGGER_PHASE = True
+# Which flagger the BASED pass runs:
+#   'based'  tools/basedflagger.py: each baseline against the band
+#   'uvgrid' tools/basedflagger_uvgrid.py: each baseline against its uv-plane neighbours
+BASED_FLAGGER_METHOD = 'uvgrid'
+if BASED_FLAGGER_METHOD not in ('based', 'uvgrid'):
+    raise ValueError(f"BASED_FLAGGER_METHOD='{BASED_FLAGGER_METHOD}' is not valid; must be 'based' or 'uvgrid'.")
 
-# The --phase switch is appended to every basedflagger call from one place.
-BASED_FLAGGER_PHASE_ARG = ' --phase' if BASED_FLAGGER_PHASE else ''
-
-# DEBUGGING: shadems amp/phase vs baseline of the field basedflagger just ran
-# on, once its flags are applied -- i.e. the CORRECTED_DATA it tested, before
-# any later solve or applycal overwrites it.
-DEBUG_BASED_SHADEMS = True
-
-# Which fields to run BASED flagger on: comma-separated combination of
+# Which fields to run it on: comma-separated combination of
 # 'primary', 'pacal', 'secondary', 'target'
-BASED_FLAGGER_FIELDS = 'primary,pacal'
+BASED_FLAGGER_FIELDS = 'target'
 BASED_FLAGGER_FIELDS_LIST = [f.strip().lower() for f in BASED_FLAGGER_FIELDS.split(',') if f.strip()]
 
-# Outlier mode for targets specifically, overriding BASED_FLAGGER_OUTLIER_MODE:
-# targets are typically fainter fields, where a low outlier is more likely to
-# be noise than a defect, so only high outliers are flagged by default
-BASED_FLAGGER_TARGET_OUTLIER_MODE = 'high'
+BASED_FLAGGER_ANTENNA_FLAG_CAP = 3
+
+# Outlier mode for targets: fainter fields, where a low outlier is more likely
+# to be noise than a defect, so only high outliers are flagged ('high' or 'both')
+BASED_FLAGGER_TARGET_OUTLIER_MODE = 'both'
+
+# DEBUGGING: shadems amp/phase vs baseline of the field the flagger just ran
+# on, once its flags are applied -- i.e. the CORRECTED_DATA it tested, before
+# any later solve or applycal overwrites it.
+DEBUG_BASED_SHADEMS = False
+
+# --- 'based' only
+BASED_FLAGGER_CORRELATION_PRODUCTS = 'XX,YY'
+BASED_FLAGGER_OUTLIER_MODE = 'mixed'          # calibrators: 'high', 'both' or 'mixed'
+
+# Test phase as well as amplitude, on the parallel hands only whatever
+# correlations are selected above
+BASED_FLAGGER_PHASE = False
+BASED_FLAGGER_PHASE_ARG = ' --phase' if BASED_FLAGGER_PHASE else ''
+
+# Calibrator flags are passed on to other fields (--flag-fields, below)
+
+# --- 'uvgrid' only: parallel-hand amplitudes, no phase, calibrator flags stay on the calibrator
+BASED_FLAGGER_UVGRID_OUTLIER_MODE = 'both'    # calibrators: 'high' or 'both' (no 'mixed')
+BASED_FLAGGER_UVGRID_TARGET_POL = True        # targets: also test sqrt(|Q|^2+|U|^2+|V|^2) from all four hands
 
 def based_flag_fields_arg(fields):
     """
@@ -327,24 +346,39 @@ def plot_post_based(myms, field, label):
     print(f'DEBUG: plotting amp/phase vs baseline after BASED flagger [{field}]: {shadems_cmd}')
     subprocess.run([shadems_cmd], shell=True)
 
-def run_based_flagger(field, suffix, description,
-                      outlier_mode=BASED_FLAGGER_OUTLIER_MODE, flag_fields_arg=''):
+def run_based_flagger(field, suffix, description, outlier_mode=None, flag_fields_arg='', pol=False):
     """
-    Run basedflagger on `field` and apply its flag list.
+    Run the BASED_FLAGGER_METHOD flagger on `field` and apply its flag list.
 
-    `suffix` names the outputs (baseline_flags<suffix>.txt and the plots),
+    `suffix` names the outputs (<flag list><suffix>.txt and the plots),
     `description` is what the log calls the field, and `flag_fields_arg` the
-    --flag-fields argument for the fields its flags are passed on to.
+    --flag-fields argument for the fields its flags are passed on to (basedflagger
+    only). `outlier_mode` left as None takes the calibrator mode of the method.
+    `pol` also tests the polarised amplitude (uvgrid only).
     """
-    based_cmd = (f"python_dask {TOOLS}/basedflagger.py "
-                 f"{myms} {field} "
-                 f"--correlation-products {BASED_FLAGGER_CORRELATION_PRODUCTS} "
-                 f"--antenna-flag-cap {BASED_FLAGGER_ANTENNA_FLAG_CAP} --outlier-mode {outlier_mode} "
-                 f"--save-dir {VISPLOTS}/ --output-suffix {suffix}"
-                 + BASED_FLAGGER_PHASE_ARG + flag_fields_arg)
-    print(f'Running BASED flagger on {description}: {based_cmd}')
+    if BASED_FLAGGER_METHOD == 'uvgrid':
+        tool, flag_list = 'uvgrid flagger', f'uvgrid_flags{suffix}.txt'
+        based_cmd = (f"python_dask {TOOLS}/basedflagger_uvgrid.py "
+                     f"{myms} {field} "
+                     f"--antenna-flag-cap {BASED_FLAGGER_ANTENNA_FLAG_CAP} "
+                     f"--outlier-mode {outlier_mode or BASED_FLAGGER_UVGRID_OUTLIER_MODE} "
+                     f"--save-dir {VISPLOTS}/ --output-suffix {suffix}"
+                     + (' --pol-intensity' if pol else ''))
+    else:
+        tool, flag_list = 'BASED flagger', f'baseline_flags{suffix}.txt'
+        based_cmd = (f"python_dask {TOOLS}/basedflagger.py "
+                     f"{myms} {field} "
+                     f"--correlation-products {BASED_FLAGGER_CORRELATION_PRODUCTS} "
+                     f"--antenna-flag-cap {BASED_FLAGGER_ANTENNA_FLAG_CAP} "
+                     f"--outlier-mode {outlier_mode or BASED_FLAGGER_OUTLIER_MODE} "
+                     f"--save-dir {VISPLOTS}/ --output-suffix {suffix}"
+                     + BASED_FLAGGER_PHASE_ARG + flag_fields_arg)
+    # Restore point to undo this field's BASED flags
+    save_flags(f'pre_based{suffix}')
+    decide(f'Flag version pre_based{suffix} saved before the {tool} on {description}')
+    print(f'Running {tool} on {description}: {based_cmd}')
     based_run = subprocess.run([based_cmd], shell=True)
-    apply_based_flags(myms, f'baseline_flags{suffix}.txt', field, based_run.returncode)
+    apply_based_flags(myms, flag_list, field, based_run.returncode, tool=tool)
     plot_post_based(myms, field, suffix)
 
 
@@ -609,7 +643,7 @@ def flag_target(target):
 
     if BASED_FLAGGER and 'target' in BASED_FLAGGER_FIELDS_LIST:
         run_based_flagger(target, f'_{target}', f'target {target}',
-                          outlier_mode=BASED_FLAGGER_TARGET_OUTLIER_MODE)
+                          outlier_mode=BASED_FLAGGER_TARGET_OUTLIER_MODE, pol=BASED_FLAGGER_UVGRID_TARGET_POL)
 
 def clip_leakage(dftable):
     """Flag leakage (Df) solutions with |D| > 0.1 (10%), far above MeerKAT's typical leakage."""
@@ -1612,6 +1646,20 @@ if CAL_1GC_AGGRESSIVE_FLAGS and CAL_1GC_BL_FREQS != []:
         spw = ','.join(CAL_1GC_BL_FREQS),
         flagbackup=False)
     decide(f'Aggressive flags: CAL_1GC_BL_FREQS flagged on every field ({",".join(CAL_1GC_BL_FREQS)})')
+
+# ---- Correlation expansion (FINAL_EXTENDPOLS): growtime/growfreq at 100 keep it to the pol axis
+if FINAL_EXTENDPOLS:
+    flagdata(vis=myms,
+        mode='extend',
+        field=','.join(BASED_FLAGGER_ALL_FIELDS),
+        extendpols=True,
+        growtime=100.0,
+        growfreq=100.0,
+        growaround=False,
+        flagneartime=False,
+        flagnearfreq=False,
+        flagbackup=False)
+    decide(f'Correlation expansion: extendpols on {", ".join(BASED_FLAGGER_ALL_FIELDS)}')
 
 save_flags('1GC_flags')
 

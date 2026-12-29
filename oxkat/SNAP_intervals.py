@@ -3,6 +3,7 @@
 # fraser.cowie@physics.ox.ac.uk
 
 import glob
+import json
 import os
 import pickle
 import re
@@ -220,16 +221,18 @@ def main():
     if cfg.SNAP_POL:
         pol = 'IQUV'
 
-    # Deconvolution choice -- don't do this unless absolutely necessary
-    niter = 0
-    if cfg.SNAP_DECONV:
-        niter = 100_000
-
     if len(sys.argv) == 1:
         print('Please specify an MS file for interval imaging')
         sys.exit()
     else:
         myms = sys.argv[1]
+
+    # Cluster runs split this into jobs (setups/SNAP_INTERVALS.py):
+    #   'plan'   -- work out the scans to image and write them to plan_file, image nothing
+    #   'rename' -- after the per-scan jobs: merge, label, check and rename their output
+    #   ''       -- image every scan here in turn, then rename (node runs)
+    mode = sys.argv[2] if len(sys.argv) > 2 else ''
+    plan_file = cfg.INTERVALS + f'/snap_plan_{myms}.json'
 
     mask = False
     if cfg.SNAP_DECONVMASK:
@@ -318,7 +321,10 @@ def main():
 
     SNAP_SCANS_stripped = SNAP_SCANS.strip()
     skip_if_complete = False
-    if SNAP_SCANS_stripped == '-1':
+    if mode == 'rename':
+        to_image = []
+        msg('Rename mode -- the per-scan jobs have imaged; merging, checking and renaming their output')
+    elif SNAP_SCANS_stripped == '-1':
         to_image = []
         msg('SNAP_SCANS = -1 -- skipping all imaging, only checking/renaming existing output')
     elif SNAP_SCANS_stripped.lower() == 'auto':
@@ -353,6 +359,7 @@ def main():
     scan_images = {}
     imaging_failed_scans = []
     already_complete_scans = []
+    plan_scans = []   # plan mode: the scans the per-scan jobs will image
 
     # Iterate through the scans requested for (re)imaging. In 'auto' mode
     # (skip_if_complete), a scan whose output is already complete is skipped
@@ -372,37 +379,17 @@ def main():
             already_complete_scans.append(scan_n)
             continue
 
-        msg(f'Imaging scan {scan_n:04d} ({run_idx}/{len(to_image)})')
-
         # Temporary name for scan image
         image_prefix = cfg.INTERVALS+f'/img_{myms}_modelsub_scan{scan_n:04d}'
 
+        if mode == 'plan':
+            plan_scans.append({'scan': scan_n, 'prefix': image_prefix, 'int0': int0, 'int1': int1, 'nint': nint})
+            continue
+
+        msg(f'Imaging scan {scan_n:04d} ({run_idx}/{len(to_image)})')
+
         # Generate imaging call and run
-        imcall = gen.generate_syscall_wsclean(mslist = [myms],
-                        imgname = image_prefix,
-                        datacol = 'DATA',
-                        chanout = chanout,
-                        imsize = imsize,
-                        niter = niter,
-                        nomodel = True,
-                        nodirty = True,
-                        makepsf = True,
-                        pol = pol,
-                        intervalsout = nint,
-                        interval0 = int0,
-                        interval1 = int1,
-                        field='0',
-                        mask = mask,
-                        chandeconvolution = 0,  # never do reduced-channel joint deconvolution for snapshots
-                        automask = 6.0,
-                        autothreshold = 1.0,
-                        # Match the uvlimit choices used for the 2GC final self-calibrated
-                        # image (WSCMA step), which always applies the UV cut regardless of
-                        tukeytaper = cfg.WSC_TUKEYTAPER,
-                        minuvl = cfg.WSC_MINUVL,
-                        maxuvl = cfg.WSC_MAXUVL,
-                        minuvm = cfg.WSC_MINUV_M,
-                        maxuvm = cfg.WSC_MAXUV_M)
+        imcall = gen.generate_syscall_snap_interval(myms, image_prefix, int0, int1, nint, mask)
 
         if SNAP_DRY_RUN:
             for syscall in imcall:
@@ -452,6 +439,28 @@ def main():
         msg('SNAP_DRY_RUN: done -- no imaging or renaming was run')
         return
 
+    if mode == 'plan':
+        with open(plan_file, 'w') as f:
+            json.dump({'ms': myms, 'mask': mask, 'scans': plan_scans}, f, indent=1)
+        msg(f'Plan for {len(plan_scans)} scan(s) to image written to {plan_file}')
+        return
+
+    # Rename mode: the per-scan jobs left each QU/IV pass and channel chunk under its own
+    # name; merge them, catch crashed scans and add the missing single-interval t-label
+    if mode == 'rename':
+        for scan_n, nint in enumerate(nint_arr):
+            image_prefix = cfg.INTERVALS+f'/img_{myms}_modelsub_scan{scan_n:04d}'
+            if not glob.glob(f'{image_prefix}*'):
+                continue
+            tmp_files = sorted(glob.glob(f'{image_prefix}*tmp*'))
+            if tmp_files:
+                msg(f'ERROR: Scan {scan_n:04d} left {len(tmp_files)} temp file(s) behind -- its wsclean job did not finish cleanly')
+                imaging_failed_scans.append(scan_n)
+                continue
+            subprocess.run([f'python3 {cfg.TOOLS}/fix_image_naming.py {chanout} {image_prefix}'], shell=True)
+            if nint == 1:
+                add_single_interval_t_label(image_prefix)
+
     if already_complete_scans:
         msg(f'SNAP_SCANS = auto: {len(already_complete_scans)}/{len(to_image)} scan(s) already complete, '
             f'imaging skipped: {[f"{s:04d}" for s in already_complete_scans]}')
@@ -466,7 +475,7 @@ def main():
     # just imaged above or is left over from an earlier run -- so the check/rename pass below
     # covers the whole directory every time, not just what this invocation imaged.
     for scan_n in range(len(int_arr)):
-        if scan_n in scan_images:
+        if scan_n in scan_images or (mode == 'rename' and scan_n in imaging_failed_scans):
             continue
         image_prefix = cfg.INTERVALS+f'/img_{myms}_modelsub_scan{scan_n:04d}'
         images = sorted(glob_no_pol_intensity(f'{image_prefix}*'))

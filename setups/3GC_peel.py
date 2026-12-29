@@ -71,6 +71,9 @@ def main():
     else:
         CONTAINER_RUNNER=''
 
+    # Each wsclean call (channel chunk x QU/IV pass) as its own parallel job; cluster runs only
+    PARALLEL = gen.parallel_imaging(INFRASTRUCTURE)
+
 
     PYTHON3_CONTAINER = gen.get_container(CONTAINER_PATH,cfg.PYTHON3_PATTERN,USE_SINGULARITY)
     CASA_CONTAINER = gen.get_container(CONTAINER_PATH,cfg.CASA_PATTERN,USE_SINGULARITY)
@@ -396,7 +399,7 @@ def main():
             step['slurm_config'] = cfg.SLURM_WSCLEAN
             step['pbs_config'] = cfg.PBS_WSCLEAN
             absmem = gen.absmem_helper(step,INFRASTRUCTURE,cfg.WSC_ABSMEM)
-            syscall = ''
+            step['syscall'] = ''
             prefix = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
             imcall = gen.generate_syscall_wsclean(mslist = [peel_ms],
                     imgname = peel_img_prefix,
@@ -410,33 +413,35 @@ def main():
                     chanout = cfg.WSC_PCAL_CHANNELSOUT,
                     nomodel=True,
                     sourcelist = False,
+                    polnames = PARALLEL,
                     absmem = absmem)
-            for call in imcall: 
-                syscall += prefix + call + '\n\n'
-            step['syscall'] = syscall
-            steps.append(step)
-            n += 1
+            dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+            n = len(steps)
 
-            if cfg.WSC_MAX_CHANNELS < cfg.WSC_PCAL_CHANNELSOUT or cfg.WSC_HOMOGENIZEBEAM:
+            # Assemble channel chunks, merge QU/IV passes run as separate jobs, and homogenize
+            homogenize_peel = cfg.WSC_MAX_CHANNELS < cfg.WSC_PCAL_CHANNELSOUT or cfg.WSC_HOMOGENIZEBEAM
+            if homogenize_peel or isinstance(dep, list):
                 step = {}
                 step['step'] = n
                 step['comment'] = f'Homogenize the PCAL resolution across frequency channels'
-                step['dependency'] = n - 1
+                step['dependency'] = dep
                 step['id'] = 'HOCPE' + code
                 step['slurm_config'] = cfg.SLURM_WSCLEAN
                 step['pbs_config'] = cfg.PBS_WSCLEAN
                 prefix = CONTAINER_RUNNER+PYTHON3_CONTAINER+' ' if USE_SINGULARITY else ''
                 syscall =  prefix + f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.WSC_PCAL_CHANNELSOUT} {peel_img_prefix}\n\n'
-                syscall +=  prefix + f'python3 {cfg.TOOLS}/homogenize_beams.py {peel_img_prefix}'
+                if homogenize_peel:
+                    syscall +=  prefix + f'python3 {cfg.TOOLS}/homogenize_beams.py {peel_img_prefix}'
                 step['syscall'] = syscall
                 steps.append(step)
+                dep = n
                 n += 1
 
             if not cfg.SKIP_PB:
                 step = {}
                 step['step'] = n
                 step['comment'] = 'Apply primary beam correction to '+targetname+'(PEEL) image'
-                step['dependency'] = n - 1
+                step['dependency'] = dep
                 step['id'] = 'PBPPE'+code
                 syscall = ''
                 images = []
@@ -502,10 +507,7 @@ def main():
 
             step_id = step['id']
             id_list.append(step_id)
-            if step['dependency'] is not None:
-                dependency = steps[step['dependency']]['id']
-            else:
-                dependency = None
+            dependency = gen.dependency_ids(steps, step['dependency'])
             syscall = step['syscall']
             if 'slurm_config' in step.keys():
                 slurm_config = step['slurm_config']

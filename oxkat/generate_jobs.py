@@ -339,7 +339,7 @@ def job_handler(syscall,
 
         run_command = jobname+"=`qsub "
         if dependency:
-          run_command += "-W depend=afterok:${"+dependency+"} "
+          run_command += '-W depend=afterok:'+'${'+dependency.replace(':','}:${')+'} '
         run_command += pbs_runfile+" | awk '{print $1}'`"
 
         f = open(pbs_runfile,'w')
@@ -764,6 +764,7 @@ def generate_syscall_wsclean(mslist,
                           paralleldeconvolution = cfg.WSC_PARALLELDECONVOLUTION,
                           parallelreordering = cfg.WSC_PARALLELREORDERING,
                           parallelgridding = cfg.WSC_PARALLELGRIDDING,
+                          polnames = False,     # own -name per QU/IV pass (<name>_pg<pols>), so the passes can run at once
                           cores = False,
                           tempdir = None):
 
@@ -1070,6 +1071,17 @@ def generate_syscall_wsclean(mslist,
                     iv_syscall = iv_syscall.replace('-no-negative ', '').replace('-stop-negative ', '')
                 syscall_arr[_idx] = iv_syscall + f'-pol {group_pol} {spectralpol_IV} {joinpol_IV} '
 
+        # Parallel jobs: each pass writes <name>_pg<pols>..., so passes never share a PSF or
+        # unlabelled single-Stokes file; fix_image_naming.py merges them back to <name>
+        if polnames and n_groups > 1:
+            for _gi, _gp in enumerate(([pol_QU] if has_qu else []) + iv_groups):
+                for _j in range(k):
+                    _idx = _j + k * _gi
+                    _old = _syscall_names[_idx]
+                    _new = imgname + f'_pg{_gp}' + _old[len(imgname):]
+                    syscall_arr[_idx] = syscall_arr[_idx].replace(f'-name {_old} ', f'-name {_new} ')
+                    _syscall_names[_idx] = _new
+
     else:
         joinpol = ''
         spectralpol = ''
@@ -1128,6 +1140,95 @@ def generate_syscall_wsclean(mslist,
             syscall_arr = final_arr
 
     return syscall_arr
+
+
+def dependency_ids(steps, dependency):
+    """Job ids a step waits on ('A' or 'A:B:C' for job_handler), from a step index, a list of them, or a job id."""
+    if dependency is None or isinstance(dependency, str):
+        return dependency
+    if not isinstance(dependency, list):
+        dependency = [dependency]
+    return ':'.join(steps[d]['id'] for d in dependency)
+
+
+def parallel_imaging(infrastructure):
+    """True if wsclean calls should run as separate parallel jobs (cluster runs only)."""
+    return cfg.WSC_PARALLEL_JOBS and infrastructure in ('idia', 'hippo', 'chpc')
+
+
+def add_wsclean_steps(steps, step, imcall, prefix, parallel, tempdir = cfg.WSC_TEMPDIR):
+    """
+    Append the job(s) for a list of wsclean calls to steps, and return what the next step
+    should depend on: one step index, or a list of them if the calls were split.
+
+    Not parallel: one job, step['syscall'] followed by every call, as always.
+    Parallel: each wsclean call, with the rename commands that follow it, is its own job in
+    its own temp directory; step['syscall'] (set-up, e.g. parang correction) runs first, as
+    its own job if there are several imaging jobs.
+    """
+    if not parallel:
+        step['step'] = len(steps)
+        step['syscall'] += ''.join(prefix + call + '\n\n' for call in imcall)
+        steps.append(step)
+        return step['step']
+
+    # One job per wsclean call, carrying the rename commands written after it
+    jobs = []
+    for call in imcall:
+        if call.startswith('wsclean ') or not jobs:
+            jobs.append([])
+        jobs[-1].append(call)
+
+    # Set-up commands run once, before the imaging jobs
+    dependency, setup = step['dependency'], step['syscall']
+    if setup and len(jobs) > 1:
+        steps.append(dict(step, step = len(steps), id = step['id']+'_pre', comment = step['comment']+' (set-up)'))
+        dependency, setup = len(steps) - 1, ''
+
+    indices = []
+    for k, job in enumerate(jobs):
+        jobid = step['id'] + (f'_{k}' if len(jobs) > 1 else '')
+        tmp = f'{tempdir}/{jobid}'
+        syscall = setup + f'rm -rf {tmp}\nmkdir -p {tmp}\n\n'   # fresh temp dir, clearing any left by a killed run
+        for call in job:
+            if call.startswith('wsclean '):
+                call = call.replace('wsclean ', f'wsclean -temp-dir {tmp} ', 1)
+            syscall += prefix + call + '\n\n'
+        syscall += f'rm -rf {tmp}\n'
+        comment = step['comment'] + (f' (job {k + 1}/{len(jobs)})' if len(jobs) > 1 else '')
+        steps.append(dict(step, step = len(steps), id = jobid, dependency = dependency, syscall = syscall, comment = comment))
+        indices.append(len(steps) - 1)
+    return indices if len(indices) > 1 else indices[0]
+
+
+def generate_syscall_snap_interval(myms, imgname, int0, int1, nint, mask, polnames = False):
+    """wsclean calls imaging one scan (integrations int0 to int1) of a snapshot MS into nint intervals."""
+    return generate_syscall_wsclean(mslist = [myms],
+                    imgname = imgname,
+                    datacol = 'DATA',
+                    chanout = cfg.SNAP_CHANNELSOUT,
+                    imsize = cfg.SNAP_IMSIZE,
+                    niter = 100_000 if cfg.SNAP_DECONV else 0,   # deconvolve only if SNAP_DECONV
+                    nomodel = True,
+                    nodirty = True,
+                    makepsf = True,
+                    pol = 'IQUV' if cfg.SNAP_POL else 'I',
+                    intervalsout = nint,
+                    interval0 = int0,
+                    interval1 = int1,
+                    field = '0',
+                    mask = mask,
+                    chandeconvolution = 0,  # never do reduced-channel joint deconvolution for snapshots
+                    automask = 6.0,
+                    autothreshold = 1.0,
+                    # Same UV limits as the 2GC final self-calibrated (WSCMA) image
+                    tukeytaper = cfg.WSC_TUKEYTAPER,
+                    minuvl = cfg.WSC_MINUVL,
+                    maxuvl = cfg.WSC_MAXUVL,
+                    minuvm = cfg.WSC_MINUV_M,
+                    maxuvm = cfg.WSC_MAXUV_M,
+                    polnames = polnames)
+
 
 def generate_syscall_makemask(restoredimage,
                             outfile = '',
@@ -1237,7 +1338,7 @@ def generate_syscall_ddfacet(mspattern,
                           hogbom_maxminoriter = cfg.DDF_HOGBOM_MAXMINORITER,
                           hogbom_maxmajoriter = cfg.DDF_HOGBOM_MAXMAJORITER,
                           hogbom_polyfitorder = cfg.DDF_HOGBOM_POLYFITORDER,
-                          mask = cfg.DDF_MASK,
+                          mask = '',
                           masksigma = cfg.DDF_MASKSIGMA,
                           conservememory = cfg.DDF_CONSERVEMEMORY,
                           polmode = cfg.DDF_POLMODE,
@@ -1368,6 +1469,8 @@ def generate_syscall_ddfacet(mspattern,
     elif mask.lower() == 'auto':
         syscall += '--Mask-Auto 1 '
         syscall += '--Mask-SigTh '+str(masksigma)+' '
+    elif mask == '':
+        syscall += '--Mask-Auto 0 '   # no mask
     else:
         syscall += '--Mask-Auto 0 '
         syscall += '--Mask-External '+mask+' '

@@ -51,6 +51,9 @@ def main():
     else:
         CONTAINER_RUNNER=''
 
+    # Each wsclean call (channel chunk x QU/IV pass) as its own parallel job; cluster runs only
+    PARALLEL = gen.parallel_imaging(INFRASTRUCTURE)
+
 
     PYTHON3_CONTAINER = gen.get_container(CONTAINER_PATH,cfg.PYTHON3_PATTERN,USE_SINGULARITY)
     CASA_CONTAINER = gen.get_container(CONTAINER_PATH,cfg.CASA_PATTERN,USE_SINGULARITY)
@@ -255,6 +258,8 @@ def main():
             gen.print_spacer()
             print(gen.col(targetname)+model_outcome)
 
+            dep = last_split_code   # what the predict waits on if no model image is made
+
             if (model_identifier != '' and existing_model_files != []
                     and not existing_model_is_time_resolved
                     and model_nchan == cfg.SNAP_CHANNELSOUT):
@@ -278,7 +283,7 @@ def main():
                     step['slurm_config'] = cfg.SLURM_WSCLEAN
                     step['pbs_config'] = cfg.PBS_WSCLEAN
                     absmem = gen.absmem_helper(step,INFRASTRUCTURE,cfg.WSC_ABSMEM)
-                    syscall = ''
+                    step['syscall'] = ''
                     prefix = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
                     imcall = gen.generate_syscall_wsclean(mslist = [target_ms],
                         imgname = blind_image_prefix,
@@ -294,16 +299,13 @@ def main():
                         tukeytaper=False,
                         field='0',
                         absmem = absmem)
-                    for call in imcall: 
-                        syscall += prefix + call + '\n\n'
-                    step['syscall'] = syscall
-                    steps.append(step)
-                    n += 1
+                    dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+                    n = len(steps)
 
                     step = {}
                     step['step'] = n
                     step['comment'] = 'Make cleaning mask for ' + targetname
-                    step['dependency'] = n - 1
+                    step['dependency'] = dep
                     step['id'] = 'MKSNA'+code
                     syscall  = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
                     syscall += gen.generate_syscall_breizorro(restoredimage = f"{blind_image_prefix}-MFS-image.fits", outfile = f"{blind_image_prefix}-MFS-image.mask.fits")[0]
@@ -337,7 +339,7 @@ def main():
                 step['slurm_config'] = cfg.SLURM_WSCLEAN
                 step['pbs_config'] = cfg.PBS_WSCLEAN
                 absmem = gen.absmem_helper(step,INFRASTRUCTURE,cfg.WSC_ABSMEM)
-                syscall = ''
+                step['syscall'] = ''
                 prefix = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
                 imcall = gen.generate_syscall_wsclean(mslist = [target_ms],
                     imgname = model_image_prefix,
@@ -350,34 +352,31 @@ def main():
                     mfweight = False,
                     nomodel = True,
                     sourcelist = False,
+                    polnames = PARALLEL,
                     absmem = absmem)
-                for call in imcall: 
-                    syscall += prefix + call + '\n\n'
-                step['syscall'] = syscall
-                steps.append(step)
-                n += 1
+                dep = gen.add_wsclean_steps(steps, step, imcall, prefix, PARALLEL)
+                n = len(steps)
 
                 predict_pol = pol # If you make a new image, predict the polarisations based on the imaged polarisations
 
-                if cfg.WSC_MAX_CHANNELS < cfg.SNAP_CHANNELSOUT:
+                # Assemble channel chunks and merge QU/IV passes run as separate jobs
+                if cfg.WSC_MAX_CHANNELS < cfg.SNAP_CHANNELSOUT or isinstance(dep, list):
                     step = {}
                     step['step'] = n
                     step['comment'] = f'Fix Naming of the snap (MASK) images'
-                    step['dependency'] = n - 1
+                    step['dependency'] = dep
                     step['id'] = 'FXSNA'+code
                     prefix = CONTAINER_RUNNER+PYTHON3_CONTAINER+' ' if USE_SINGULARITY else ''
                     syscall =  f'python3 {cfg.TOOLS}/fix_image_naming.py {cfg.SNAP_CHANNELSOUT} {model_image_prefix}'
-                    step['syscall'] = prefix + syscall 
+                    step['syscall'] = prefix + syscall
                     steps.append(step)
+                    dep = n
                     n += 1
 
             step = {}
             step['step'] = n
             step['comment'] = 'Run wsclean-predict to populate snapshot MS DATA column of ' + target_ms
-            if n == 0:
-                step['dependency'] = last_split_code
-            else:
-                step['dependency'] = n - 1 
+            step['dependency'] = dep
             step['id'] = 'PRSNA'+code
             step['slurm_config'] = cfg.SLURM_PREDICT
             step['pbs_config'] = cfg.PBS_WSCLEAN
@@ -407,7 +406,33 @@ def main():
             step['syscall'] = syscall
             steps.append(step)
             n += 1
-            
+
+            # Cluster runs: the scan count is only known once the snapshot MS exists, so one short
+            # job plans the scans, writes the interval jobs (setups/SNAP_INTERVALS.py) and submits them
+            if PARALLEL:
+                interval_setup = {'target_ms': target_ms, 'targetname': targetname, 'code': code,
+                                  'model_image_prefix': model_image_prefix,
+                                  'only_Plin': project_info.get('polang_name', '') != '',
+                                  'submit_file': f'submit_snap_intervals_{filename_targetname}.sh',
+                                  'kill_file': SCRIPTS+f'/kill_snap_interval_jobs_{filename_targetname}.sh'}
+                with open(cfg.INTERVALS+f'/snap_setup_{target_ms}.json', 'w') as fj:
+                    json.dump(interval_setup, fj, indent=1)
+
+                step = {}
+                step['step'] = n
+                step['comment'] = 'Plan the per-scan snapshot imaging of '+targetname+', then write and submit its interval jobs'
+                step['dependency'] = n - 1
+                step['id'] = 'IPSNA'+code
+                syscall  = CONTAINER_RUNNER+WSCLEAN_CONTAINER+' ' if USE_SINGULARITY else ''
+                syscall += 'python3 '+cfg.OXKAT+f'/SNAP_intervals.py {target_ms} plan\n\n'
+                syscall += f'python3 {cfg.CWD}/setups/SNAP_INTERVALS.py {INFRASTRUCTURE} {target_ms}\n\n'
+                syscall += f'./{interval_setup["submit_file"]}'
+                step['syscall'] = syscall
+                steps.append(step)
+                n += 1
+                target_steps.append((steps,kill_file,targetname))
+                continue
+
             step = {}
             step['step'] = n
             step['comment'] = 'Performing per-interval snapshot imaging of the uvsubtracted visbilities for '+targetname
@@ -511,12 +536,7 @@ def main():
 
             nd = step['id']
             id_list.append(nd)
-            if type(step['dependency']) == int:
-                dependency = steps[step['dependency']]['id']
-            elif type(step['dependency']) == str:
-                dependency = step['dependency']
-            else:
-                dependency = None
+            dependency = gen.dependency_ids(steps, step['dependency'])
             syscall = step['syscall']
             if 'slurm_config' in step.keys():
                 slurm_config = step['slurm_config']

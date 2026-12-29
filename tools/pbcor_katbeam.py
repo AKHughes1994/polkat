@@ -84,7 +84,7 @@ def main():
     parser.add_option('--freq', dest = 'freq', help = 'Frequency in MHz at which to evaluate beam model (default = get from input FITS header)', default = '')
     parser.add_option('--freqaxis', dest = 'freqaxis', help = 'Frequency axis in FITS header (default = 3, set to 4 for DDFacet images)', default = '3')
     parser.add_option('--pbcut', dest = 'pbcut', help = 'Primary beam gain level beyond which to blank output images (default = 0.3)', default = 0.3)
-    parser.add_option('--noavg', dest = 'azavg', help = 'Do not azimuthally-average the primary beam pattern (default = do this)', default = True, action = 'store_false')
+    parser.add_option('--avg', dest = 'azavg', help = 'Azimuthally-average the primary beam pattern (default = do not)', default = False, action = 'store_true')
     parser.add_option('--nopbcorfits', dest = 'savepbcor', help = 'Do not save primary beam corrected image (default = save corrected image)', action = 'store_false', default = True)
     parser.add_option('--nopbfits', dest = 'savepb', help = 'Do not save primary beam image (default = save PB image)', action = 'store_false', default = True)
     parser.add_option('--nowtfits', dest = 'savewt', help = 'Do not save weight image (default = save weight image)', action = 'store_false', default = True)
