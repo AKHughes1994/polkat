@@ -243,8 +243,8 @@ BASED_FLAGGER_FIELDS_LIST = [f.strip().lower() for f in BASED_FLAGGER_FIELDS.spl
 
 BASED_FLAGGER_ANTENNA_FLAG_CAP = 3
 
-# Outlier mode for targets: fainter fields, where a low outlier is more likely
-# to be noise than a defect, so only high outliers are flagged ('high' or 'both')
+# Outlier mode for targets: 'high' or 'both' with either method; 'based' also takes
+# 'low' or 'mixed' (both on XX/YY, high only on XY/YX -- the same as 'both' with XX,YY)
 BASED_FLAGGER_TARGET_OUTLIER_MODE = 'both'
 
 # DEBUGGING: shadems amp/phase vs baseline of the field the flagger just ran
