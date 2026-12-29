@@ -598,7 +598,7 @@ WSC_MINUV_M   = ''     # Minimum baseline length in metres (-minuvw-m); '' = no 
 WSC_MAXUV_M   = ''     # Maximum baseline length in metres (-maxuvw-m); '' = no cut
                        # The metre cuts are used by wsclean and by every self-calibration solve
                        # (QuartiCal select_uv_range and CASA uvrange, both in metres), and by
-                       # DDFacet/killMS (in km). Set by WSC_BASELINE_CUT below by default.
+                       # DDFacet/killMS (in km). Left as '', WSC_BASELINE_CUT below sets it.
 WSC_MAXUV_FINAL_ONLY = True  # Max cuts on the final images only; False also cuts the model
                              # images and caps the solves at SOLVE_MAXUV_M
 WSC_EVEN      = False  # Image even time-slots only (-even-timesteps)
@@ -759,7 +759,7 @@ WSC_LOCALRMS      = False    # Local RMS map for adaptive masking during main de
                               # a float enables it at that strength (see generate_syscall_wsclean())
 
 # --- Minimum baseline cut (metres) ---
-# If True, sets WSC_MINUV_M (wsclean -minuvw-m) to WSC_BASELINE_CUTLENGTH metres, which
+# If True and WSC_MINUV_M is left as '', sets it (wsclean -minuvw-m) to WSC_BASELINE_CUTLENGTH metres, which
 # excludes short baselines that contribute large-scale confusion and RFI. A cut in
 # metres removes the same baselines at every frequency in the band.
 WSC_BASELINE_CUT = True
@@ -771,7 +771,7 @@ if 'CAL_1GC_BL_FLAG_UVRANGE' in globals():
 else:
     WSC_BASELINE_CUTLENGTH = ''
 
-if WSC_BASELINE_CUT and WSC_BASELINE_CUTLENGTH != '':
+if WSC_BASELINE_CUT and WSC_BASELINE_CUTLENGTH != '' and WSC_MINUV_M == '':   # a cut set on WSC_MINUV_M wins
     WSC_MINUV_M = '{:g}'.format(WSC_BASELINE_CUTLENGTH)
 
 
