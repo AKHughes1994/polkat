@@ -570,6 +570,9 @@ CAL_2GC_YAML_STAGE2 = DATA+'/quartical/2GC_phase.yaml'
 # Skip primary beam correction in post-processing
 SKIP_PB = True
 
+# Skip the Tricolour flagging job at the start of 2GC (e.g. the data are already flagged)
+SKIP_TRICOLOUR = False
+
 # ------------------------------------------------------------------------
 #
 # 2GC settings — WSClean imaging
@@ -656,6 +659,7 @@ WSC_MGAIN  = 0.9     # Major-cycle loop gain; fraction of residual cleaned per m
 WSC_NONEGATIVE  = False  # Forbid negative CLEAN components (-no-negative)
 WSC_STOPNEGATIVE = False # Stop deconvolution when the first negative component is found (-stop-negative)
 WSC_CIRCULARBEAM = False # Force a circular (not elliptical) restoring beam (-circular-beam)
+WSC_BEAMFITTINGSIZE = False # Restoring-beam fit region as a factor of the PSF size (-beam-fitting-size); False or 0 = WSClean's default
 
 # --- Channel strategy ---
 WSC_BLIND_CHANNELSOUT = 8     # Blind (shallow, no mask) image — used only to generate initial mask

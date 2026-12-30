@@ -146,21 +146,24 @@ def main():
             print(gen.col('Code')+code)
 
             n = 0
-            step = {}
-            step['step'] = n
-            step['comment'] = 'Run Tricolour on '+myms
-            step['dependency'] = None
-            step['id'] = 'TRILE'+code
-            step['slurm_config'] = cfg.SLURM_TRICOLOUR
-            step['pbs_config'] = cfg.PBS_TRICOLOUR
-            syscall = CONTAINER_RUNNER+TRICOLOUR_CONTAINER+' ' if USE_SINGULARITY else ''
-            syscall += gen.generate_syscall_tricolour(myms = myms,
-                    config = DATA+'/tricolour/target_flagging_1_narrow.yaml',
-                    datacol = 'DATA',
-                    strategy = 'polarisation')
-            step['syscall'] = syscall
-            steps.append(step)
-            n += 1
+            if cfg.SKIP_TRICOLOUR:
+                print(gen.col('Tricolour')+'skipped (SKIP_TRICOLOUR = True)')
+            else:
+                step = {}
+                step['step'] = n
+                step['comment'] = 'Run Tricolour on '+myms
+                step['dependency'] = None
+                step['id'] = 'TRILE'+code
+                step['slurm_config'] = cfg.SLURM_TRICOLOUR
+                step['pbs_config'] = cfg.PBS_TRICOLOUR
+                syscall = CONTAINER_RUNNER+TRICOLOUR_CONTAINER+' ' if USE_SINGULARITY else ''
+                syscall += gen.generate_syscall_tricolour(myms = myms,
+                        config = DATA+'/tricolour/target_flagging_1_narrow.yaml',
+                        datacol = 'DATA',
+                        strategy = 'polarisation')
+                step['syscall'] = syscall
+                steps.append(step)
+                n += 1
 
             
             # Check for mask file, if doesn't exist make one
@@ -170,7 +173,7 @@ def main():
                 step = {}
                 step['step'] = n
                 step['comment'] = 'Shallow blind wsclean on DATA column for source {}'.format(targetname)
-                step['dependency'] = n - 1
+                step['dependency'] = n - 1 if n else None   # first job when Tricolour is skipped
                 step['id'] = 'WSDBL'+code
                 step['slurm_config'] = cfg.SLURM_WSCLEAN
                 step['pbs_config'] = cfg.PBS_WSCLEAN
@@ -222,7 +225,7 @@ def main():
                 step['comment'] = f'Parang-correct then run wsclean, masked deconvolution for source {targetname} (sky-frame model; DATA itself stays feed-frame)'
             else:
                 step['comment'] = 'Run wsclean, masked deconvolution of the DATA column for source {}'.format(targetname)
-            step['dependency'] = n - 1
+            step['dependency'] = n - 1 if n else None   # first job when Tricolour is skipped and WSC_MASK is set
             step['id'] = 'WSDMA'+code
             step['slurm_config'] = cfg.SLURM_WSCLEAN
             step['pbs_config'] = cfg.PBS_WSCLEAN

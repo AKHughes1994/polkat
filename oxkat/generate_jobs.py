@@ -754,6 +754,7 @@ def generate_syscall_wsclean(mslist,
                           stopnegative = cfg.WSC_STOPNEGATIVE,
                           fitspectralpol = cfg.WSC_FITSPECTRALPOL,
                           circularbeam = cfg.WSC_CIRCULARBEAM,
+                          beamfittingsize = cfg.WSC_BEAMFITTINGSIZE,
                           mem = cfg.WSC_MEM,
                           absmem = cfg.WSC_ABSMEM,
                           usewgridder = cfg.WSC_USEWGRIDDER,
@@ -891,6 +892,8 @@ def generate_syscall_wsclean(mslist,
         syscall += '-stop-negative '
     if circularbeam:
         syscall += '-circular-beam '
+    if beamfittingsize:
+        syscall += f'-beam-fitting-size {beamfittingsize} '
 
     # localrms is a single knob for both whether -local-rms is enabled and its
     # strength: False disables it; True enables it at the default strength;
