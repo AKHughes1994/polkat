@@ -1177,6 +1177,11 @@ RMSYN_MAX_I_DRIFT_PIX      = False  # Maximum pixel drift allowed for a Stokes I
                                     # before the fit is re-run with the position fixed.
                                     # False = no drift check; float = threshold in pixels.
 
+RMSYN_MAX_OFFSET_BMAJ      = 1/3    # Maximum offset of any fitted component (every Stokes, MFS and per
+                                    # channel) from its reference position before the fit is re-run with
+                                    # positions fixed. Positive = fraction of that image's BMAJ;
+                                    # negative = pixels (e.g. -1.5 = 1.5 pix).
+
 RMSYN_MIN_BEAM_PIX         = 2.0    # An epoch is skipped entirely if the BMAJ or BMIN of any of its
                                     # MFS Stokes images spans fewer than this many pixels.
 
