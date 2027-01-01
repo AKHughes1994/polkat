@@ -1211,6 +1211,8 @@ SNAP_FIELDS = '' # Comma-separated list of field to run snapshot imaging on
 SNAP_CHANNELSOUT = WSC_PCAL_CHANNELSOUT # Integer number of channels to perform snap-shot imaging -- by default the same as the WSC channels out
 SNAP_INTBIN = 1 # Integer number of intervals to image together during snapshot imaging (default = 1 is per intergration imaging)
 SNAP_INTEND = True # This will throw away the last interval if 'incomplete' compared to bin
+SNAP_INTERVALS_PER_JOB = False # Snapshot intervals imaged per wsclean job (cluster runs); False = one job per scan (its intervals in turn),
+                               # 1 = one job per interval (all run at once), N = groups of N intervals per job
     # E.G., total ints = 17, int bin = 4, will only image integrations 1 to 16 (4 total images) discarding 17
 SNAP_POL = True # Bool for whether or not to do full polarisation snapshot images
 SNAP_IMSIZE = 2560 # Image size of snapshot images (not the model image)
